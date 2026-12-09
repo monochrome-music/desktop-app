@@ -1,3 +1,5 @@
+mod audio;
+
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use serde_json::{json, Value};
 use std::{
@@ -294,9 +296,31 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(DiscordState::new())
+        .manage(audio::AudioEngine::new())
         .invoke_handler(tauri::generate_handler![
             greet,
-            discord_update_song
+            discord_update_song,
+            audio::audio_init,
+            audio::audio_load,
+            audio::audio_load_bytes,
+            audio::audio_unload,
+            audio::audio_batch,
+            audio::audio_play,
+            audio::audio_pause,
+            audio::audio_seek,
+            audio::audio_set_deck,
+            audio::audio_main,
+            audio::audio_fade,
+            audio::audio_param,
+            audio::audio_dsp,
+            audio::audio_options,
+            audio::audio_reopen,
+            audio::audio_tap,
+            audio::audio_tap_read,
+            audio::audio_peaks,
+            audio::audio_peaks_bytes,
+            audio::media_metadata,
+            audio::media_playback
         ])
         .setup(|app| {
             let updater_handle = app.handle().clone();
@@ -324,6 +348,7 @@ pub fn run() {
                 WebviewUrl::App("index.html".into()),
             )
             .title("Monochrome Desktop")
+            .initialization_script("window.__MONO_NATIVE_AUDIO__ = 1;")
             .resizable(true)
             .maximized(true)
             .on_new_window(move |url, features| {
@@ -350,6 +375,8 @@ pub fn run() {
                 }
             })
             .build()?;
+
+            audio::setup(app);
 
             let toggle_rpc = MenuItem::with_id(
                 app,

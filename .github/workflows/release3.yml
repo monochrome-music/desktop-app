@@ -151,7 +151,9 @@ jobs:
             file \
             libssl-dev \
             libayatana-appindicator3-dev \
-            librsvg2-dev
+            librsvg2-dev \
+            libasound2-dev \
+            pkg-config
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
