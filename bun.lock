@@ -25,7 +25,7 @@
         "@tauri-apps/plugin-updater": "^2.10.1",
         "@types/wicg-file-system-access": "^2023.10.7",
         "@typescript-eslint/eslint-plugin": "^8.57.2",
-        "@uimaxbai/am-lyrics": "^1.5.6",
+        "@uimaxbai/am-lyrics": "^1.10.0",
         "@vitest/web-worker": "^4.1.2",
         "appwrite": "^23.0.0",
         "better-auth": "^1.6.26",
@@ -775,7 +775,7 @@
 
     "@typescript-eslint/visitor-keys": ["@typescript-eslint/visitor-keys@8.67.0", "", { "dependencies": { "@typescript-eslint/types": "8.67.0", "eslint-visitor-keys": "^5.0.0" } }, "sha512-fkv8dHRDqfGtTHuJeebdrQ7cX6Ad4WAS00rgHh9UGvMycF1mjBfsxry1XsLIFhWZ6Judlh6UdzK+TYlbpCXgnA=="],
 
-    "@uimaxbai/am-lyrics": ["@uimaxbai/am-lyrics@1.5.6", "", { "dependencies": { "@babel/runtime": "^7.27.6", "lit": "^3.1.4" }, "peerDependencies": { "@lit/react": "^1.0.0", "react": ">=17.0.0" }, "optionalPeers": ["@lit/react", "react"] }, "sha512-dRSGA+pfms7Ryngwlpzf+QQ2JPJvYSDVKgtsDWcdiUwYtroxMe0E1+2WoUIrX9tjihBJCY+Cy9jMHRs7ysJf0Q=="],
+    "@uimaxbai/am-lyrics": ["@uimaxbai/am-lyrics@1.10.0", "", { "dependencies": { "@babel/runtime": "^7.27.6", "lit": "^3.1.4" }, "peerDependencies": { "@lit/react": "^1.0.0", "react": ">=17.0.0" }, "optionalPeers": ["@lit/react", "react"] }, "sha512-BgNXjR5lqAKh4J73sklqFeqNrcDL2Tx6cyAqAg2draXjBWaPIAhLpLR2LFAlV5GBX9d9DXU471dWv5L4ayApwg=="],
 
     "@vitejs/plugin-react": ["@vitejs/plugin-react@4.7.0", "", { "dependencies": { "@babel/core": "^7.28.0", "@babel/plugin-transform-react-jsx-self": "^7.27.1", "@babel/plugin-transform-react-jsx-source": "^7.27.1", "@rolldown/pluginutils": "1.0.0-beta.27", "@types/babel__core": "^7.20.5", "react-refresh": "^0.17.0" }, "peerDependencies": { "vite": "^4.2.0 || ^5.0.0 || ^6.0.0 || ^7.0.0" } }, "sha512-gUu9hwfWvvEDBBmgtAowQCojwZmJ5mcLn3aufeCsitijs3+f2NsrPtlAWIR6OPiqljl96GVCUbLe0HyqIpVaoA=="],
 
