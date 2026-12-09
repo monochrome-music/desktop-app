@@ -1,4 +1,3 @@
-//js/downloads.js
 import {
     buildTrackFilename,
     sanitizeForFilename,
@@ -14,7 +13,14 @@ import {
 } from './utils.js';
 import { lyricsSettings, playlistSettings } from './storage.js';
 import { generateM3U, generateM3U8, generateCUE, generateNFO, generateJSON } from './playlist-generator.js';
-import { ZipStreamWriter, ZipBlobWriter, FolderPickerWriter, SequentialFileWriter } from './bulk-download-writer.ts';
+import {
+    ZipStreamWriter,
+    ZipBlobWriter,
+    FolderPickerWriter,
+    SequentialFileWriter,
+    FallbackWriter,
+    isFileSystemWriteBroken,
+} from './bulk-download-writer.ts';
 import { FfmpegProgress } from './ffmpeg.types.js';
 import { DownloadProgress, ProgressMessage, SegmentedDownloadProgress } from './progressEvents.js';
 import { db } from './db.js';
@@ -28,7 +34,6 @@ const bulkDownloadTasks = new Map();
 const ongoingDownloads = new Set();
 let downloadNotificationContainer = null;
 
-/** Wraps a single {@link WriterEntry}-like object as an AsyncIterable for use with IBulkDownloadWriter.write(). */
 async function* singleWriterEntry(entry) {
     yield entry;
 }
@@ -48,7 +53,6 @@ async function createDiscLayoutContext(tracks, api) {
         };
     }
 
-    // Some providers omit disc fields in album payload but include them in full track metadata.
     const hydratedDiscNumbers = await Promise.all(
         tracks.map(async (track, index) => {
             if (explicitDiscNumbers[index]) return explicitDiscNumbers[index];
@@ -73,16 +77,11 @@ async function createDiscLayoutContext(tracks, api) {
 }
 
 async function computeDiscInfo(tracks, api = null) {
-    // First pass: collect explicit disc numbers from the raw track objects.
     const explicitDiscNumbers = tracks.map((track) => getTrackDiscNumber(track));
     const explicitDistinct = new Set(explicitDiscNumbers.filter(Boolean));
 
     let resolvedDiscNumbers = explicitDiscNumbers;
 
-    // Some providers omit disc fields in the album payload. When we can't
-    // distinguish discs from the raw data and an API instance is provided,
-    // hydrate missing disc numbers via full-track metadata (mirrors the logic
-    // in createDiscLayoutContext).
     if (explicitDistinct.size <= 1 && api) {
         const hydratedDiscNumbers = await Promise.all(
             tracks.map(async (track, index) => {
@@ -155,8 +154,6 @@ function friendlyEnrichError(error) {
     return msg || 'the track could not be prepared for download';
 }
 
-// Transient playback/download failures that are not actionable bugs.
-// Never offer a GitHub "Report this issue" link for these — they flood the tracker.
 const NO_ISSUE_REPORT_PATTERN =
     /could not find audio source|failed to play album|couldn'?t download|failed to download/i;
 
@@ -204,7 +201,6 @@ export function showNotification(message, options = {}) {
 
     container.appendChild(notifEl);
 
-    // Auto remove
     setTimeout(dismiss, isError ? 10000 : 1500);
 }
 
@@ -277,7 +273,7 @@ export function updateDownloadProgress(trackId, progress) {
     } else if (progress instanceof FfmpegProgress && progress.stage == 'encoding') {
         const percent = progress.progress ? Math.round(progress.progress) : 0;
         progressFill.style.width = `${percent}%`;
-        progressFill.style.background = '#3b82f6'; // Blue for encoding
+        progressFill.style.background = '#3b82f6';
         statusEl.textContent = `Converting: ${percent}%`;
     } else if (progress instanceof ProgressMessage || progress.message) {
         if (progress instanceof FfmpegProgress && (progress.stage == 'parsing' || progress.stage == 'stdout')) {
@@ -304,9 +300,7 @@ export function completeDownloadTask(trackId, success = true, message = null) {
         progressFill.style.background = '#10b981';
         statusEl.textContent = '✓ Downloaded';
         statusEl.style.color = '#10b981';
-        cancelBtn.remove();
-
-        setTimeout(() => removeDownloadTask(trackId), 3000);
+        cancelBtn.title = 'Dismiss';
     } else {
         progressFill.style.background = '#ef4444';
         statusEl.textContent = message || '✗ Download failed';
@@ -314,9 +308,7 @@ export function completeDownloadTask(trackId, success = true, message = null) {
         cancelBtn.innerHTML = `
             ${SVG_CLOSE(20)}
         `;
-        cancelBtn.onclick = () => removeDownloadTask(trackId);
-
-        setTimeout(() => removeDownloadTask(trackId), 5000);
+        cancelBtn.title = 'Dismiss';
     }
 }
 
@@ -363,7 +355,6 @@ async function downloadTrackBlob(track, quality, api, signal = null, onProgress 
         triggerDownload: false,
     });
 
-    // Detect actual format from blob signature BEFORE adding metadata
     const extension = await getExtensionFromBlob(blob);
 
     return { blob, extension };
@@ -386,7 +377,6 @@ async function bulkDownload({
     const stats = { failed: 0, total: tracks.length, firstError: null };
 
     async function* yieldFiles() {
-        // Add cover if available and enabled
         if (coverBlob && playlistSettings.shouldIncludeCover()) {
             yield { name: `${folderName}/cover.jpg`, lastModified: new Date(), input: coverBlob };
         }
@@ -395,7 +385,6 @@ async function bulkDownload({
         const discLayout = await createDiscLayoutContext(tracks, api);
         const separateByDisc = discLayout.separateByDisc;
 
-        // Download tracks, yielding each immediately and collecting actual paths for playlist generation
         const trackPaths = [];
         for (let i = 0; i < tracks.length; i++) {
             if (signal.aborted) break;
@@ -413,11 +402,9 @@ async function bulkDownload({
                         fileFraction = p.currentSegment / p.totalSegments;
                     }
 
-                    fileFraction = Math.min(fileFraction, 0.99); // Cap at 99% to avoid showing 100% before finalization
+                    fileFraction = Math.min(fileFraction, 0.99);
                     updateBulkDownloadProgress(notification, i + fileFraction, tracks.length, trackTitle, p);
                 });
-                // Playlists/queues/liked lists mix tracks from many albums, so use
-                // the list sequence; albums/discographies keep album numbers.
                 const sequenceNumber = type === 'playlist' || type === 'queue' || type === 'liked' ? i + 1 : null;
                 const filename = buildTrackFilename(track, quality, extension, sequenceNumber);
                 const discNumber = discLayout.resolveDiscNumber(i);
@@ -454,9 +441,7 @@ async function bulkDownload({
                                 };
                             }
                         }
-                    } catch {
-                        /* ignore */
-                    }
+                    } catch {}
                 }
             } catch (err) {
                 if (err?.name === 'AbortError' || signal.aborted) throw err;
@@ -490,7 +475,6 @@ async function bulkDownload({
             };
         }
 
-        // For albums, generate CUE file (one per disc if multi-disc)
         if (type === 'album' && playlistSettings.shouldGenerateCUE()) {
             const tracksByVolume = tracks.reduce((acc, track, index) => {
                 const discNumber = String(getTrackDiscNumber(track) || 1);
@@ -517,7 +501,6 @@ async function bulkDownload({
             }
         }
 
-        // Generate m3u/m3u8 last, using actual track paths collected during download
         if (playlistSettings.shouldGenerateM3U()) {
             const m3uContent = generateM3U(
                 metadata || { title: folderName },
@@ -555,19 +538,11 @@ async function bulkDownload({
     return stats;
 }
 
-/**
- * Returns a writer that can be used to save a single-track download directly
- * to the configured folder (Local Media Folder or saved Folder Picker handle),
- * or `null` if the feature is not active / no folder is configured.
- *
- * In contrast to {@link createBulkWriter}, this never prompts the user - it
- * only succeeds when the folder is already known.
- */
 async function createSingleTrackFolderWriter() {
     if (!modernSettings.downloadSinglesToFolder) return null;
 
     const method = modernSettings.bulkDownloadMethod;
-    const hasFolderPicker = 'showDirectoryPicker' in window;
+    const hasFolderPicker = 'showDirectoryPicker' in window && !isFileSystemWriteBroken();
 
     if (method === BulkDownloadMethod.LocalMedia) {
         const localHandle = await db.getSetting('local_folder_handle');
@@ -575,9 +550,7 @@ async function createSingleTrackFolderWriter() {
             try {
                 const permission = await localHandle.requestPermission({ mode: 'readwrite' });
                 if (permission === 'granted') return FolderPickerWriter.fromHandle(localHandle);
-            } catch {
-                // no permission
-            }
+            } catch {}
         }
         return null;
     }
@@ -585,16 +558,12 @@ async function createSingleTrackFolderWriter() {
     if (method === BulkDownloadMethod.Folder && hasFolderPicker) {
         const rememberFolder = modernSettings.rememberBulkDownloadFolder;
         const savedHandle = rememberFolder ? await db.getSetting('bulk_download_folder_handle') : null;
-        // Try to reuse the saved handle silently first.
         if (savedHandle && typeof savedHandle.requestPermission === 'function') {
             try {
                 const permission = await savedHandle.requestPermission({ mode: 'readwrite' });
                 if (permission === 'granted') return FolderPickerWriter.fromHandle(savedHandle);
-            } catch {
-                // fall through to picker
-            }
+            } catch {}
         }
-        // No usable saved handle - open the picker so the user can choose a folder.
         try {
             const writer = await FolderPickerWriter.create();
             if (rememberFolder) {
@@ -603,8 +572,6 @@ async function createSingleTrackFolderWriter() {
             return writer;
         } catch (error) {
             if (error instanceof DOMException && error.name === 'AbortError') {
-                // User cancelled the picker - return null so we fall back to the
-                // normal browser download instead of erroring out.
                 return null;
             }
             return null;
@@ -614,32 +581,36 @@ async function createSingleTrackFolderWriter() {
     return null;
 }
 
-/**
- * Returns the appropriate bulk download writer for the current settings and environment,
- * or null when individual sequential downloads should be used.
- */
 async function createBulkWriter(folderName) {
+    const writer = await createPreferredBulkWriter(folderName);
+    const fallback = () => new ZipBlobWriter(`${folderName}.zip`);
+    if (writer instanceof FolderPickerWriter) return new FallbackWriter(writer, fallback, true);
+    if (writer instanceof ZipStreamWriter) return new FallbackWriter(writer, fallback, false);
+    return writer;
+}
+
+async function createPreferredBulkWriter(folderName) {
     const method = modernSettings.bulkDownloadMethod;
     const forceZipBlob = modernSettings.forceZipBlob;
-    const hasFileSystemAccess = 'showSaveFilePicker' in window && 'createWritable' in FileSystemFileHandle.prototype;
-    const hasFolderPicker = 'showDirectoryPicker' in window;
+    const fsBroken = isFileSystemWriteBroken();
+    const hasFileSystemAccess =
+        !fsBroken &&
+        'showSaveFilePicker' in window &&
+        typeof FileSystemFileHandle !== 'undefined' &&
+        'createWritable' in FileSystemFileHandle.prototype;
+    const hasFolderPicker = !fsBroken && 'showDirectoryPicker' in window;
 
-    // ── Local Media Folder method ────────────────────────────────────────────
     if (method === BulkDownloadMethod.LocalMedia) {
         const localHandle = await db.getSetting('local_folder_handle');
         if (hasFolderPicker) {
-            // Browser mode: try to reuse the stored handle with write permission
             if (localHandle && typeof localHandle.requestPermission === 'function') {
                 try {
                     const permission = await localHandle.requestPermission({ mode: 'readwrite' });
                     if (permission === 'granted') {
                         return FolderPickerWriter.fromHandle(localHandle);
                     }
-                } catch {
-                    // fall through to picker
-                }
+                } catch {}
             }
-            // No usable handle - prompt and persist
             try {
                 const writer = await FolderPickerWriter.create();
                 await db.saveSetting('local_folder_handle', writer.getDirHandle());
@@ -651,10 +622,8 @@ async function createBulkWriter(folderName) {
                 return null;
             }
         }
-        // Browser without File System Access API - fall through to ZIP
     }
 
-    // ── Folder Picker method ─────────────────────────────────────────────────
     if (method === BulkDownloadMethod.Folder && hasFolderPicker) {
         const rememberFolder = modernSettings.rememberBulkDownloadFolder;
         const savedHandle = rememberFolder ? await db.getSetting('bulk_download_folder_handle') : null;
@@ -678,7 +647,6 @@ async function createBulkWriter(folderName) {
     if (method === BulkDownloadMethod.Individual) {
         return SequentialFileWriter;
     }
-    // method === 'zip' (or folder picker unavailable as fallback)
     if (!forceZipBlob && hasFileSystemAccess) {
         return new ZipStreamWriter(`${folderName}.zip`);
     }
@@ -721,9 +689,9 @@ async function startBulkDownload({
         completeBulkDownload(notification, true, null, {
             failedTracks: stats?.failed || 0,
             totalTracks: stats?.total || 0,
+            firstError: stats?.firstError,
         });
 
-        // If the download went to the local media folder, refresh the local library.
         if (modernSettings.bulkDownloadMethod === BulkDownloadMethod.LocalMedia) {
             window.refreshLocalMediaFolder?.();
         }
@@ -805,9 +773,6 @@ export async function downloadDiscography(artist, selectedReleases, api, quality
     const signal = abortController.signal;
     const stats = { failed: 0, total: 0, firstError: null };
 
-    // Different versions of the same album (standard/deluxe) otherwise produce
-    // identical folder paths and entry names. Disambiguate folders per
-    // release and skip exact-duplicate entries (e.g. repeated cover.jpg).
     const seenFolders = new Set();
     const seenEntries = new Set();
     async function* dedupeEntries(generator) {
@@ -849,12 +814,10 @@ export async function downloadDiscography(artist, selectedReleases, api, quality
                 if (coverBlob && playlistSettings.shouldIncludeCover())
                     yield { name: `${fullFolderPath}/cover.jpg`, lastModified: new Date(), input: coverBlob };
 
-                // Generate playlist files for each album
                 const useRelativePaths = playlistSettings.shouldUseRelativePaths();
                 const discLayout = await createDiscLayoutContext(tracks, api);
                 const separateByDisc = discLayout.separateByDisc;
 
-                // Download tracks, yielding each immediately and collecting actual paths for playlist generation
                 const trackPaths = [];
                 stats.total += tracks.length;
                 for (let i = 0; i < tracks.length; i++) {
@@ -907,9 +870,7 @@ export async function downloadDiscography(artist, selectedReleases, api, quality
                                         };
                                     }
                                 }
-                            } catch {
-                                /* ignore */
-                            }
+                            } catch {}
                         }
                     } catch (err) {
                         if (err?.name === 'AbortError' || signal.aborted) throw err;
@@ -952,7 +913,6 @@ export async function downloadDiscography(artist, selectedReleases, api, quality
                     };
                 }
 
-                // Generate m3u/m3u8 last, using actual track paths collected during download
                 if (playlistSettings.shouldGenerateM3U()) {
                     const m3uContent = generateM3U(fullAlbum, tracks, useRelativePaths, null, 'flac', trackPaths);
                     yield {
@@ -988,6 +948,7 @@ export async function downloadDiscography(artist, selectedReleases, api, quality
         completeBulkDownload(notification, true, null, {
             failedTracks: stats.failed,
             totalTracks: stats.total,
+            firstError: stats.firstError,
         });
     } catch (error) {
         if (error?.name === 'AbortError' || signal.aborted) {
@@ -1054,20 +1015,9 @@ function createBulkDownloadNotification(type, name, _totalItems) {
     return notifEl;
 }
 
-/**
- *
- * @param {HTMLElement} notifEl
- * @param {number} current
- * @param {number} total
- * @param {string} currentItem
- * @param {FfmpegProgress | ProgressMessage | null} progress
- * @returns
- */
 function updateBulkDownloadProgress(notifEl, current, total, currentItem, progress = null) {
-    /** @type {HTMLElement | null} */
     const progressFill = notifEl.querySelector('.download-progress-fill');
 
-    /** @type {HTMLElement | null} */
     const statusEl = notifEl.querySelector('.download-status');
 
     if (!progressFill || !statusEl) {
@@ -1082,7 +1032,7 @@ function updateBulkDownloadProgress(notifEl, current, total, currentItem, progre
 
         const percent = progress.progress || 0;
         progressFill.style.width = `${percent}%`;
-        progressFill.style.background = '#3b82f6'; // Blue for encoding
+        progressFill.style.background = '#3b82f6';
         statusEl.textContent = `Converting ${Math.floor(current + 1)}/${total}: ${Math.round(percent)}%`;
         return;
     }
@@ -1097,9 +1047,16 @@ function updateBulkDownloadProgress(notifEl, current, total, currentItem, progre
     statusEl.textContent = `${Math.floor(current + 1)}/${total} - ${currentItem}`;
 }
 
-function completeBulkDownload(notifEl, success = true, message = null, { failedTracks = 0, totalTracks = 0 } = {}) {
+function completeBulkDownload(
+    notifEl,
+    success = true,
+    message = null,
+    { failedTracks = 0, totalTracks = 0, firstError = null } = {}
+) {
     const progressFill = notifEl.querySelector('.download-progress-fill');
     const statusEl = notifEl.querySelector('.download-status');
+    const dismissBtn = notifEl.querySelector('.download-cancel');
+    if (dismissBtn) dismissBtn.title = 'Dismiss';
 
     const partial = success && failedTracks > 0;
 
@@ -1107,56 +1064,20 @@ function completeBulkDownload(notifEl, success = true, message = null, { failedT
         const succeeded = Math.max(0, totalTracks - failedTracks);
         progressFill.style.width = '100%';
         progressFill.style.background = '#f59e0b';
-        statusEl.textContent = `warning: ${succeeded}/${totalTracks} downloaded - ${failedTracks} failed`;
+        statusEl.textContent = `warning: ${succeeded}/${totalTracks} downloaded - ${failedTracks} failed${firstError ? ` (${firstError})` : ''}`;
         statusEl.style.color = '#f59e0b';
-
-        setTimeout(() => {
-            notifEl.style.animation = 'slide-out 0.2s cubic-bezier(0.23, 1, 0.32, 1) forwards';
-            setTimeout(() => notifEl.remove(), 300);
-        }, 8000);
     } else if (success) {
         progressFill.style.width = '100%';
         progressFill.style.background = '#10b981';
         statusEl.textContent = '✓ Download complete';
         statusEl.style.color = '#10b981';
-
-        setTimeout(() => {
-            notifEl.style.animation = 'slide-out 0.2s cubic-bezier(0.23, 1, 0.32, 1) forwards';
-            setTimeout(() => notifEl.remove(), 300);
-        }, 3000);
     } else {
         progressFill.style.background = '#ef4444';
         statusEl.textContent = message || '✗ Download failed';
         statusEl.style.color = '#ef4444';
-
-        setTimeout(() => {
-            notifEl.style.animation = 'slide-out 0.2s cubic-bezier(0.23, 1, 0.32, 1) forwards';
-            setTimeout(() => notifEl.remove(), 300);
-        }, 5000);
     }
 }
 
-/**
- * Downloads a track with metadata and optionally lyrics.
- * @async
- * @param {Object} track - The track object to download
- * @param {string} quality - The desired audio quality for download
- * @param {MusicAPI | LosslessAPI} [api=MusicAPI.instance] - The API instance to use for downloading
- * @param {Object} [lyricsManager=null] - Optional manager for fetching and processing lyrics
- * @param {AbortController} [abortController=null] - Optional abort controller for cancelling the download
- * @returns {Promise<void>}
- * @throws {Error} If the download fails (except for AbortError)
- * @description
- * This function:
- * - Validates that a track is provided
- * - Prevents duplicate downloads of the same track
- * - Enriches track metadata via the API
- * - Downloads the audio blob with progress tracking
- * - Organizes the file into subfolders based on the folder template
- * - Optionally downloads and saves lyrics in LRC format
- * - Updates the local media folder cache if using LocalMedia download method
- * - Handles errors gracefully and updates download task status
- */
 export async function downloadTrackWithMetadata(
     track,
     quality,
@@ -1169,7 +1090,6 @@ export async function downloadTrackWithMetadata(
         return;
     }
 
-    /** @type {LosslessAPI} */
     const catalogAPI = api.catalogAPI || api;
 
     const downloadKey = `track-${track.id}`;
@@ -1179,8 +1099,6 @@ export async function downloadTrackWithMetadata(
     }
 
     const controller = abortController || new AbortController();
-    // Claim the operation before its first async lookup so rapid repeated clicks
-    // cannot start multiple enrichments for the same track.
     ongoingDownloads.add(downloadKey);
 
     let enriched;
@@ -1196,13 +1114,13 @@ export async function downloadTrackWithMetadata(
     const filename = buildTrackFilename(enrichedTrack, quality);
 
     try {
-        // Resolve the folder writer before registering the download task so that
-        // any permission prompt (requestPermission) shows before the UI task appears.
-        const folderWriter = (await createSingleTrackFolderWriter()) || SequentialFileWriter;
+        const preferredWriter = await createSingleTrackFolderWriter();
+        const folderWriter = preferredWriter
+            ? new FallbackWriter(preferredWriter, () => SequentialFileWriter, true)
+            : SequentialFileWriter;
 
         addDownloadTask(track.id, enrichedTrack, filename, api, controller);
 
-        // Download the blob (metadata already applied inside downloadTrack)
         const blob = await api.downloadTrack(track.id, quality, filename, {
             signal: controller.signal,
             track: enrichedTrack,
@@ -1217,8 +1135,6 @@ export async function downloadTrackWithMetadata(
             .split('/')
             .pop();
 
-        // Compute a subfolder path using the same template as bulk downloads so
-        // the track lands in e.g. "Album Title - Artist/" instead of the folder root.
         const releaseDateStr =
             enrichedTrack.album?.releaseDate ||
             (enrichedTrack.streamStartDate ? enrichedTrack.streamStartDate.split('T')[0] : '');
@@ -1231,7 +1147,6 @@ export async function downloadTrackWithMetadata(
         });
         const entryName = subFolder ? `${subFolder}/${finalFilename}` : finalFilename;
 
-        // Write to folder using IBulkDownloadWriter.write() via singleWriterEntry().
         await folderWriter.write(singleWriterEntry({ name: entryName, lastModified: new Date(), input: blob }));
 
         if (lyricsManager && lyricsSettings.shouldDownloadLyrics()) {
@@ -1261,9 +1176,6 @@ export async function downloadTrackWithMetadata(
             }
         }
 
-        // If the target is the local media folder, do a cheap partial update:
-        // pass the downloaded blob and base filename so only this one track's metadata
-        // is read and inserted into localFilesCache instead of re-walking the whole folder.
         if (modernSettings.bulkDownloadMethod === BulkDownloadMethod.LocalMedia) {
             window.refreshLocalMediaFolder?.(blob, finalFilename);
         }

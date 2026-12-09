@@ -1693,7 +1693,7 @@
                             title="Clear search"
                             style="display: none"
                         >
-                            &times;
+                            <use svg="!lucide/x.svg" size="18" />
                         </button>
                         <div id="search-history" class="search-history" style="display: none"></div>
                     </form>
@@ -2033,7 +2033,7 @@
                                         title="Clear search"
                                         style="display: none"
                                     >
-                                        &times;
+                                        <use svg="!lucide/x.svg" size="18" />
                                     </button>
                                 </form>
                                 <div class="library-liked-tracks-toolbar-actions">
@@ -2392,7 +2392,7 @@
                             title="Clear search"
                             style="display: none"
                         >
-                            &times;
+                            <use svg="!lucide/x.svg" size="18" />
                         </button>
                     </form>
                     <div id="playlist-detail-tracklist" class="track-list"></div>
@@ -2740,7 +2740,7 @@
                             title="Clear search"
                             style="display: none"
                         >
-                            ×
+                            <use svg="!lucide/x.svg" size="18" />
                         </button>
                     </form>
                     <div class="settings-tabs">
@@ -2749,7 +2749,6 @@
                         <button class="settings-tab" data-tab="audio">Audio</button>
                         <button class="settings-tab" data-tab="scrobbling">Scrobbling</button>
                         <button class="settings-tab" data-tab="downloads">Downloads</button>
-                        <button class="settings-tab" data-tab="instances">Instances</button>
                         <button class="settings-tab" data-tab="system">System</button>
                     </div>
                     <div class="settings-tab-content active" id="settings-tab-appearance">
@@ -5021,7 +5020,7 @@
                                         <option value="nochange">Don't change</option>
                                     </select>
                                 </div>
-                                <div class="setting-item">
+                                <div class="setting-item trimmed">
                                     <div class="info">
                                         <span class="label">Cover Art Size</span>
                                         <span class="description">Size of downloaded and embedded cover art</span>
@@ -5078,7 +5077,7 @@
                                         <span class="slider"></span>
                                     </label>
                                 </div>
-                                <div class="setting-item">
+                                <div class="setting-item trimmed">
                                     <div class="info">
                                         <span class="label">Force ZIP as Blob</span>
                                         <span class="description">Build ZIPs in memory; use if streaming fails</span>
@@ -5191,7 +5190,7 @@
                                         <span class="slider"></span>
                                     </label>
                                 </div>
-                                <div class="setting-item">
+                                <div class="setting-item trimmed">
                                     <div class="info">
                                         <span class="label">Generate CUE</span>
                                         <span class="description">Include a CUE sheet</span>
@@ -5201,7 +5200,7 @@
                                         <span class="slider"></span>
                                     </label>
                                 </div>
-                                <div class="setting-item">
+                                <div class="setting-item trimmed">
                                     <div class="info">
                                         <span class="label">Generate NFO</span>
                                         <span class="description">Include an NFO file for media centers</span>
@@ -5211,7 +5210,7 @@
                                         <span class="slider"></span>
                                     </label>
                                 </div>
-                                <div class="setting-item">
+                                <div class="setting-item trimmed">
                                     <div class="info">
                                         <span class="label">Generate JSON</span>
                                         <span class="description">Include a JSON file with full metadata</span>
@@ -5235,7 +5234,7 @@
                         </div>
                     </div>
 
-                    <div class="settings-tab-content" id="settings-tab-instances">
+                    <div class="settings-tab-content trimmed" id="settings-tab-instances">
                         <div class="settings-list">
                             <div class="settings-group">
                                 <h3 class="settings-group-title">API Instances</h3>
