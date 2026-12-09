@@ -94,7 +94,7 @@ where
     let mut scratch: Vec<f32> = Vec::new();
     let b2 = broken.clone();
     dev.build_output_stream::<T, _, _>(
-        config.clone(),
+        *config,
         move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
             let frames = data.len() / ch.max(1);
             if scratch.len() < frames * 2 {

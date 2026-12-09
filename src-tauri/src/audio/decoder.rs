@@ -86,7 +86,7 @@ impl Ctx {
 
 enum Dec {
     Sym(Box<dyn symphonia::core::codecs::Decoder>),
-    Opus(opus_decoder::OpusDecoder),
+    Opus(Box<opus_decoder::OpusDecoder>),
     OpusMs(opus_decoder::OpusMultistreamDecoder),
 }
 
@@ -163,7 +163,7 @@ fn build_opus(extra: Option<&[u8]>, channels: usize) -> Result<Dec, String> {
         }
     }
     if family == 0 && ch <= 2 {
-        return opus_decoder::OpusDecoder::new(48_000, ch.max(1)).map(Dec::Opus).map_err(|e| format!("{e:?}"));
+        return opus_decoder::OpusDecoder::new(48_000, ch.max(1)).map(|d| Dec::Opus(Box::new(d))).map_err(|e| format!("{e:?}"));
     }
     opus_decoder::OpusMultistreamDecoder::new(48_000, ch, streams, coupled, &mapping)
         .map(Dec::OpusMs)
@@ -287,8 +287,8 @@ impl Rs {
             end = end.min(start + left);
         }
         for i in start..end {
-            for c in 0..self.ch {
-                out.push(self.outbuf[c][i]);
+            for col in self.outbuf.iter().take(self.ch) {
+                out.push(col[i]);
             }
         }
         self.total_out += (end.saturating_sub(start)) as u64;
@@ -492,7 +492,7 @@ fn run(src: Src, q: Arc<DeckQueue>, cmds: Receiver<DecCmd>, ctx: Ctx, start: f64
                     );
                 }
                 eof = true;
-                finish(&q, epoch, &mut rs, &mut resampled, o.channels);
+                finish(&q, epoch, &mut rs, &mut resampled);
                 continue;
             }
             Err(SymError::ResetRequired) => {
@@ -653,7 +653,7 @@ fn run(src: Src, q: Arc<DeckQueue>, cmds: Receiver<DecCmd>, ctx: Ctx, start: f64
     }
 }
 
-fn finish(q: &Arc<DeckQueue>, epoch: u64, rs: &mut Option<Rs>, tmp: &mut Vec<f32>, _ch: usize) {
+fn finish(q: &Arc<DeckQueue>, epoch: u64, rs: &mut Option<Rs>, tmp: &mut Vec<f32>) {
     tmp.clear();
     if let Some(r) = rs.as_mut() {
         r.flush(tmp);
@@ -734,8 +734,7 @@ pub fn compute_peaks(src: Src) -> Result<(f64, Vec<f32>), String> {
     let duration = length as f64 / o.rate as f64;
     let num = ((4.0 * duration).floor() as usize).min(1000);
     let mut peaks = vec![0f32; num];
-    if num > 0 {
-        let step = length / num;
+    if let Some(step) = length.checked_div(num) {
         for (i, p) in peaks.iter_mut().enumerate() {
             let mut m = 0f32;
             let start = i * step;

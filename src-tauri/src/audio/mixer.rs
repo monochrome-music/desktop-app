@@ -243,7 +243,7 @@ impl Mixer {
         self.master.set_rate(sr);
         let cfg = self.dsp_cfg.clone();
         let irs = self.hrtf_cfg.clone();
-        for (i, d) in self.decks.iter_mut().enumerate() {
+        for d in self.decks.iter_mut() {
             d.volume.set_rate(sr);
             d.mute_gain.set_rate(sr);
             d.xf.set_rate(sr);
@@ -267,7 +267,6 @@ impl Mixer {
                 q.cv.notify_all();
                 d.reset_transport();
                 d.epoch_seen = e;
-                let _ = i;
             }
         }
         let _ = self.events.send(json!({ "type": "rate", "sampleRate": sr as u32 }));
@@ -415,13 +414,12 @@ impl Mixer {
         let clock = self.clock;
         let main = self.main;
         let events = self.events.clone();
-        let device_latency = self.device_latency;
         let mut master_curve: Option<Vec<f32>> = None;
         for (idx, d) in self.decks.iter_mut().enumerate() {
-            let audible_param = if idx == main { None } else { Some(()) };
+            let crossfading = idx != main;
             let active = d.playing && d.q.is_some() && !d.ended;
             if !active {
-                if idx != main {
+                if crossfading {
                     for i in 0..frames {
                         d.xf.at(clock + i as u64);
                     }
@@ -475,8 +473,7 @@ impl Mixer {
                                 let avail = d.vari_buf.len() / ch;
                                 if consumed_floor < avail {
                                     let rest: Vec<f32> = d.vari_buf[consumed_floor * ch..].to_vec();
-                                    for (k, v) in rest.iter().rev().enumerate() {
-                                        let _ = k;
+                                    for v in rest.iter().rev() {
                                         st.buf.push_front(*v);
                                     }
                                     st.head_time -= (avail - consumed_floor) as f64 / sr;
@@ -636,7 +633,7 @@ impl Mixer {
                     downmix_to_stereo(fr)
                 };
                 let g = d.volume.at(clock) * d.mute_gain.at(clock)
-                    * if audible_param.is_some() { d.xf.at(clock + f as u64) } else { 1.0 };
+                    * if crossfading { d.xf.at(clock + f as u64) } else { 1.0 };
                 d.stereo[f * 2] = l * g as f32;
                 d.stereo[f * 2 + 1] = r * g as f32;
             }
@@ -677,7 +674,6 @@ impl Mixer {
             }
         }
         self.clock += frames as u64;
-        let _ = device_latency;
     }
 
     pub fn positions(&self) -> Vec<Value> {

@@ -347,7 +347,7 @@ pub fn audio_reopen(state: State<AudioEngine>) {
 pub fn audio_tap(enabled: bool, state: State<AudioEngine>) {
     let mut m = state.mixer.lock();
     m.tap_enabled = enabled;
-    m.tap_cap = (m.sr as usize) * 2 / 2 * 2;
+    m.tap_cap = m.sr as usize * 2;
     if !enabled {
         m.tap.clear();
     }
