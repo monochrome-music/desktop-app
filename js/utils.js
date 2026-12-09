@@ -1,6 +1,5 @@
 //js/utils.js
 import { modernSettings } from './ModernSettings.js';
-import { SVG_ATMOS } from './icons.js';
 import { qualityBadgeSettings, coverArtSizeSettings, trackDateSettings } from './storage.js';
 
 export const QUALITY = 'LOSSLESS';
@@ -12,31 +11,19 @@ export const REPEAT_MODE = {
 };
 
 export const AUDIO_QUALITIES = {
-    DOLBY_ATMOS_EAC3_HIGH: 'DOLBY_ATMOS_EAC3_HIGH',
-    DOLBY_ATMOS_EAC3_LOW: 'DOLBY_ATMOS_EAC3_LOW',
-    DOLBY_ATMOS_AC4_HIGH: 'DOLBY_ATMOS_AC4_HIGH',
-    DOLBY_ATMOS_AC4_LOW: 'DOLBY_ATMOS_AC4_LOW',
-    HI_RES_LOSSLESS: 'HI_RES_LOSSLESS',
     LOSSLESS: 'LOSSLESS',
     HIGH: 'HIGH',
     LOW: 'LOW',
 };
 
-export const ATMOS_QUALITIES = [
-    'DOLBY_ATMOS_EAC3_HIGH',
-    'DOLBY_ATMOS_EAC3_LOW',
-    'DOLBY_ATMOS_AC4_HIGH',
-    'DOLBY_ATMOS_AC4_LOW',
-];
+export const QUALITY_PRIORITY = ['LOSSLESS', 'HIGH', 'LOW'];
 
-export const QUALITY_PRIORITY = [...ATMOS_QUALITIES, 'HI_RES_LOSSLESS', 'LOSSLESS', 'HIGH', 'LOW'];
-
+// No source serves Hi-Res or Atmos tiers; legacy tokens (stored settings, catalogue tags) fold into LOSSLESS.
 export const QUALITY_TOKENS = {
-    DOLBY_ATMOS_EAC3_HIGH: ['DOLBY_ATMOS_EAC3_HIGH', 'DOLBY_ATMOS', 'ATMOS', 'EAC3_JOC'],
-    DOLBY_ATMOS_EAC3_LOW: ['DOLBY_ATMOS_EAC3_LOW'],
-    DOLBY_ATMOS_AC4_HIGH: ['DOLBY_ATMOS_AC4_HIGH'],
-    DOLBY_ATMOS_AC4_LOW: ['DOLBY_ATMOS_AC4_LOW'],
-    HI_RES_LOSSLESS: [
+    LOSSLESS: [
+        'LOSSLESS',
+        'HIFI',
+        'HD',
         'HI_RES_LOSSLESS',
         'HIRES_LOSSLESS',
         'HIRESLOSSLESS',
@@ -49,8 +36,14 @@ export const QUALITY_TOKENS = {
         'MQA',
         'UHD',
         'ULTRAHD',
+        'DOLBY_ATMOS',
+        'DOLBY_ATMOS_EAC3_HIGH',
+        'DOLBY_ATMOS_EAC3_LOW',
+        'DOLBY_ATMOS_AC4_HIGH',
+        'DOLBY_ATMOS_AC4_LOW',
+        'ATMOS',
+        'EAC3_JOC',
     ],
-    LOSSLESS: ['LOSSLESS', 'HIFI', 'HD'],
     HIGH: ['HIGH', 'HIGH_QUALITY', 'SD', 'SD_HIGH', 'SD_MEDIUM'],
     LOW: ['LOW', 'LOW_QUALITY', 'LD', 'SD_LOW'],
 };
@@ -258,10 +251,6 @@ export const getExtensionForQuality = (quality) => {
     switch (quality) {
         case 'LOW':
         case 'HIGH':
-        case 'DOLBY_ATMOS_EAC3_HIGH':
-        case 'DOLBY_ATMOS_EAC3_LOW':
-        case 'DOLBY_ATMOS_AC4_HIGH':
-        case 'DOLBY_ATMOS_AC4_LOW':
             return 'm4a';
         default:
             return 'flac';
@@ -306,58 +295,11 @@ export const normalizeQualityToken = (value) => {
     return null;
 };
 
-export const isAtmosQuality = (value) => {
-    const quality = normalizeQualityToken(value) || sanitizeToken(value);
-    return ATMOS_QUALITIES.includes(quality);
-};
-
-export const isAc4AtmosQuality = (value) => {
-    const quality = normalizeQualityToken(value) || sanitizeToken(value);
-    return quality === 'DOLBY_ATMOS_AC4_HIGH' || quality === 'DOLBY_ATMOS_AC4_LOW';
-};
-
-export const formatAtmosPlaybackDetails = (playbackInfo = {}) => {
-    const rawCodec = String(playbackInfo.codec || '').toLowerCase();
-    const quality = normalizeQualityToken(playbackInfo.quality) || sanitizeToken(playbackInfo.quality);
-    const codec = rawCodec.includes('ac-4') || rawCodec === 'ac4' || quality?.includes('_AC4_') ? 'AC-4' : 'E-AC-3 JOC';
-    const bitrateKbps = Number(playbackInfo.bitrateKbps ?? playbackInfo.bitrate_kbps) || null;
-    const sampleRateHz =
-        Number(
-            playbackInfo.sampleRateHz ??
-                playbackInfo.sample_rate_hz ??
-                playbackInfo.sampleRate ??
-                playbackInfo.sample_rate
-        ) || null;
-    const channelLayout = playbackInfo.channelLayout || playbackInfo.channel_layout || null;
-    const channels = Number(playbackInfo.channels) || null;
-    const details = ['Dolby Atmos', codec];
-    if (bitrateKbps) details.push(`${bitrateKbps} kbps`);
-    if (sampleRateHz) {
-        const sampleRateKHz = sampleRateHz >= 1000 ? sampleRateHz / 1000 : sampleRateHz;
-        details.push(`${Number.isInteger(sampleRateKHz) ? sampleRateKHz : sampleRateKHz.toFixed(1)} kHz`);
-    }
-    if (channelLayout) details.push(channelLayout);
-    else if (channels) details.push(`${channels} channels`);
-    return details.join(' · ');
-};
-
 export const createQualityBadgeHTML = (track) => {
     if (!track || !qualityBadgeSettings.isEnabled()) return '';
 
     const playbackInfo = track.playbackQualityInfo || track;
     const derivedQuality = deriveTrackQuality(track);
-    const isAtmos =
-        isAtmosQuality(playbackInfo.quality) ||
-        isAtmosQuality(derivedQuality) ||
-        track?.audioQuality === 'DOLBY_ATMOS' ||
-        track?.quality === 'DOLBY_ATMOS' ||
-        track?.audioModes?.includes('DOLBY_ATMOS');
-
-    if (isAtmos) {
-        const title = formatAtmosPlaybackDetails(playbackInfo);
-        return `<span class="quality-badge quality-atmos" title="${escapeHtml(title)}">${SVG_ATMOS(20)}</span>`;
-    }
-
     const hasDetailedLosslessInfo =
         (playbackInfo.bitDepth || playbackInfo.bit_depth) &&
         (playbackInfo.sampleRateHz ||
@@ -365,14 +307,10 @@ export const createQualityBadgeHTML = (track) => {
             playbackInfo.sampleRate ||
             playbackInfo.sample_rate);
     if (hasDetailedLosslessInfo) {
-        const badgeText = formatQualityBadgeText(playbackInfo, null, deriveTrackQuality(track));
+        const badgeText = formatQualityBadgeText(playbackInfo, null, derivedQuality);
         if (badgeText) {
             return `<span class="quality-badge quality-hires" title="${escapeHtml(badgeText)}">${escapeHtml(badgeText)}</span>`;
         }
-    }
-
-    if (derivedQuality === 'HI_RES_LOSSLESS') {
-        return '<span class="quality-badge quality-hires" title="HD FLAC">HD FLAC</span>';
     }
 
     if (
@@ -459,18 +397,9 @@ export const formatQualityBadgeText = (streamInfo, activeVariant, fallbackQualit
 
     const isLossless =
         !isExplicitLossy &&
-        (streamInfo?.lossless === true ||
-            rawCodec.includes('flac') ||
-            quality === 'HI_RES_LOSSLESS' ||
-            quality === 'LOSSLESS' ||
-            quality === 'UHD' ||
-            quality === 'HD');
+        (streamInfo?.lossless === true || rawCodec.includes('flac') || quality === 'LOSSLESS' || quality === 'HD');
 
-    if (
-        isLossless ||
-        rawCodec.includes('flac') ||
-        (!rawCodec && !isExplicitLossy && (quality === 'HI_RES_LOSSLESS' || quality === 'LOSSLESS'))
-    ) {
+    if (isLossless || rawCodec.includes('flac') || (!rawCodec && !isExplicitLossy && quality === 'LOSSLESS')) {
         if (bitDepth && sampleRateHz) {
             const sampleRateKHz =
                 sampleRateHz >= 1000
@@ -482,9 +411,6 @@ export const formatQualityBadgeText = (streamInfo, activeVariant, fallbackQualit
             return `${isHiRes ? 'HD' : 'FLAC'} ${bitDepth}/${sampleRateKHz}`;
         }
 
-        if (quality === 'HI_RES_LOSSLESS' || quality === 'UHD' || quality === 'ULTRAHD') {
-            return 'HD FLAC';
-        }
         return 'FLAC';
     }
 
@@ -734,7 +660,7 @@ export async function getCoverBlob(api, coverId) {
     const cacheKey = `${coverId}-${requestedSize}`;
     if (coverCache.has(cacheKey)) return coverCache.get(cacheKey);
 
-    // Tidal seems to only support these soooo
+    // Only these sizes are guaranteed to exist upstream
     const supportedSizes = [80, 160, 320, 640, 1280];
     let fetchSize = 1280;
 
@@ -1015,38 +941,4 @@ export function replaceTokens(template, tokens) {
     });
 }
 
-export function createModal({ title, content, className = '', onClose }) {
-    const modal = document.createElement('div');
-    modal.className = 'modal active';
-    modal.style.zIndex = '10000';
-
-    modal.innerHTML = `
-        <div class="modal-overlay"></div>
-        <div class="modal-content ${className}" style="display: flex; flex-direction: column;">
-            <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; border-bottom: 1px solid var(--border); padding-bottom: 1rem;">
-                <h3 style="margin: 0;">${title}</h3>
-                <button class="btn-close" style="background: none; border: none; font-size: 2rem; cursor: pointer; color: var(--foreground); padding: 0.2rem 0.5rem; line-height: 1;">&times;</button>
-            </div>
-            <div class="modal-body" style="max-height: 70vh; overflow-y: auto; padding-right: 0.5rem;"></div>
-        </div>
-    `;
-
-    const body = modal.querySelector('.modal-body');
-    if (typeof content === 'string') {
-        body.innerHTML = content;
-    } else if (content instanceof HTMLElement) {
-        body.appendChild(content);
-    }
-
-    document.body.appendChild(modal);
-
-    const close = () => {
-        modal.remove();
-        if (onClose) onClose();
-    };
-
-    modal.querySelector('.modal-overlay').onclick = close;
-    modal.querySelector('.btn-close').onclick = close;
-
-    return { modal, close };
-}
+export { createModal } from './modal.js';

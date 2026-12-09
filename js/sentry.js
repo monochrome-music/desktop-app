@@ -105,14 +105,9 @@ const IGNORE_ERRORS = [
     /InvalidStateError: A mutation operation was attempted on a database that did not allow mutations/,
     /Out of memory/,
     /SecurityError: Failed to read the 'localStorage' property from 'Window'/,
-    // Expected when a track has no resolvable stream (Unified Playback and
-    // Deezer both fail). This is handled and surfaced to the user as a
-    // friendly notification, not a code defect, so don't track it.
-    /Could not resolve (audio stream|stream URL) from Unified Playback or Deezer/,
-    /Cannot resolve audio stream: Unified Playback failed and track has no ISRC/,
-    /Could not resolve stream URL: Unified Playback failed and the track has no ISRC/,
-    // Expected when an Atmos download is unavailable with strict quality enabled.
-    /tier is unavailable\. Atmos downloads are strict, so no stereo fallback was used/,
+    // Expected when a track has no resolvable stream on any source. Surfaced
+    // to the user as a notification, not a code defect.
+    /Could not resolve stream URL for track ID/,
     // Transient chunk load failures (network blips or a stale service worker
     // referencing old hashed assets). Self-heal on reload; not actionable.
     /Failed to fetch dynamically imported module/,
@@ -125,7 +120,7 @@ const IGNORE_ERRORS = [
     /Failed to fetch \(lyrics/i,
     /lyricsplus|lyrics-api\.binimum|lyrics-storage\.binimum|unison\.boidu\.dev/,
     // Third-party CDN/proxy fetch failures outside our control.
-    /Failed to fetch \((tracks\.monochrome\.st|resources\.tidal\.com|dzr\.|tabs-vs-spaces\.wtf|canine\.tools|trends\.artistgrid\.cx|tidal-proxy\.monochrome\.tf|panora-api|aoty\.|127\.0\.0\.1)/i,
+    /Failed to fetch \((tracks\.monochrome\.st|dzr\.|tabs-vs-spaces\.wtf|canine\.tools|trends\.artistgrid\.cx|aoty\.|127\.0\.0\.1)/i,
     /^Failed to fetch\([^)]*\)$/,
     /^TypeError: Failed to fetch$/,
     /^TypeError: Load failed$/,

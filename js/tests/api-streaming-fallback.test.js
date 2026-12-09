@@ -8,22 +8,13 @@ vi.mock('../utils.js', () => ({
     getExtensionFromBlob: vi.fn(),
     getTrackDiscNumber: vi.fn(),
     normalizeQualityToken: vi.fn((quality) => quality),
-    isAtmosQuality: vi.fn((quality) => String(quality || '').startsWith('DOLBY_ATMOS_')),
-    isAc4AtmosQuality: vi.fn((quality) => String(quality || '').startsWith('DOLBY_ATMOS_AC4_')),
     getTrackCoverId: vi.fn(),
     getCoverBlob: vi.fn(),
 }));
 
 vi.mock('../storage.js', () => ({
-    preferDolbyAtmosSettings: { isEnabled: vi.fn(() => false) },
     trackDateSettings: { useAlbumYear: vi.fn(() => false) },
     devModeSettings: { isEnabled: vi.fn(() => false), getUrl: vi.fn(() => '') },
-    unifiedPlaybackSettings: {
-        isEnabled: vi.fn(() => false),
-        getApiBaseUrl: vi.fn(() => 'https://unified.example'),
-        getApiToken: vi.fn(() => ''),
-    },
-    deezerFallbackSettings: { isEnabled: vi.fn(() => false), getApiBaseUrl: vi.fn(() => '') },
 }));
 
 vi.mock('../cache.js', () => ({
@@ -36,23 +27,23 @@ vi.mock('../cache.js', () => ({
     },
 }));
 
-vi.mock('../dash-downloader.ts', () => ({ DashDownloader: class {} }));
-vi.mock('../hls-downloader.js', () => ({ HlsDownloader: class {} }));
-vi.mock('../proxy-utils.js', () => ({ getProxyUrl: vi.fn((url) => url), wrapTidalUrl: vi.fn((url) => url) }));
+vi.mock('../playback-session.js', () => ({
+    ensurePlaybackSession: vi.fn(() => Promise.resolve(null)),
+    clearPlaybackSession: vi.fn(),
+    withPlaybackSession: vi.fn((url) => url),
+    isPlaybackSessionRejected: vi.fn(() => Promise.resolve(false)),
+}));
+
+vi.mock('../proxy-utils.js', () => ({ getProxyUrl: vi.fn((url) => url) }));
 vi.mock('../ffmpeg.js', () => ({ loadFfmpeg: vi.fn(), FfmpegError: class extends Error {}, ffmpeg: vi.fn() }));
 vi.mock('../download-utils.ts', () => ({ triggerDownload: vi.fn(), applyAudioPostProcessing: vi.fn() }));
 vi.mock('../ffmpegFormats.ts', () => ({ isCustomFormat: vi.fn(() => false) }));
 vi.mock('../progressEvents.js', () => ({ DownloadProgress: class {} }));
 vi.mock('../readableStreamIterator.js', () => ({ readableStreamIterator: vi.fn() }));
-vi.mock('../HiFi.ts', () => ({
-    HiFiClient: { instance: { query: vi.fn() } },
-    TidalResponse: class {},
-}));
 vi.mock('../platform-detection.js', () => ({
     isIos: false,
     isSafari: false,
     isChrome: true,
-    canBrowserStreamAtmosQuality: vi.fn(() => true),
 }));
 vi.mock('../container-classes.js', () => ({
     TrackAlbum: class {},
@@ -70,102 +61,88 @@ vi.mock('../container-classes.js', () => ({
     PreparedTrack: class {},
 }));
 
+const { resolveTrackStreamMock, directStreamMock, pickStreamMock } = vi.hoisted(() => ({
+    resolveTrackStreamMock: vi.fn(),
+    directStreamMock: vi.fn(),
+    pickStreamMock: vi.fn(),
+}));
+
+vi.mock('../tracks-api.js', () => ({
+    tracksStreamerAPI: {
+        resolveTrackStream: resolveTrackStreamMock,
+        getStreamUrl: directStreamMock,
+    },
+}));
+
+vi.mock('../source-picker.js', async (importOriginal) => ({
+    ...(await importOriginal()),
+    pickStream: pickStreamMock,
+}));
+
 const { LosslessAPI } = await import('../api.js');
 
-describe('LosslessAPI HiFi streaming fallback', () => {
-    let settings;
+const ID = '158277974031556608';
+
+describe('LosslessAPI stream resolution (backend source picker)', () => {
     let api;
 
     beforeEach(() => {
-        settings = {
-            getInstances: vi.fn(async (type) => (type === 'streaming' ? [{ url: 'https://hifi.example' }] : [])),
-        };
-        api = new LosslessAPI(settings);
-        vi.spyOn(api, 'getTrackMetadata').mockResolvedValue({ id: '123', isrc: 'TESTISRC123' });
-        vi.spyOn(api, 'getUnifiedPlaybackStreamUrl').mockResolvedValue(null);
-        vi.spyOn(api, 'getDeezerStreamUrl').mockResolvedValue(null);
-        vi.spyOn(api, 'getTrack').mockResolvedValue({
-            track: { id: 123, duration: 180 },
-            info: {
-                audioQuality: 'LOSSLESS',
-                manifest: btoa(JSON.stringify({ urls: ['https://audio.example/fallback.flac'] })),
-                trackReplayGain: -4,
-                trackPeakAmplitude: 0.9,
-                albumReplayGain: -5,
-                albumPeakAmplitude: 0.95,
-            },
-        });
+        api = new LosslessAPI({ getInstances: vi.fn(async () => []) });
+        vi.spyOn(api, 'getTrackMetadata').mockResolvedValue({ id: ID, isrc: 'TESTISRC123' });
+        resolveTrackStreamMock.mockReset();
+        directStreamMock.mockReset();
+        pickStreamMock.mockReset();
     });
 
-    test('reports failure when Unified Playback and ISRC fallbacks cannot resolve', async () => {
-        await expect(api.getStreamUrl('123', 'LOSSLESS')).rejects.toThrow(
-            'Could not resolve stream URL from Unified Playback or Deezer'
-        );
-        expect(api.getTrack).not.toHaveBeenCalled();
+    test('returns the stream the backend picked', async () => {
+        pickStreamMock.mockResolvedValue({
+            url: `https://search-api.monochrome.st/default/track/${ID}`,
+            source: 'default',
+        });
+
+        const result = await api.getStreamUrl(ID, 'LOSSLESS');
+
+        expect(result.source).toBe('default');
+        expect(pickStreamMock).toHaveBeenCalledWith(ID, 'LOSSLESS', expect.objectContaining({ exclude: [] }));
     });
 
-    test('uses Unified Playback before Deezer when it resolves a stream URL', async () => {
-        api.getUnifiedPlaybackStreamUrl.mockResolvedValue({
-            url: 'blob:https://app.example/protected',
-            provider: 'legacy',
-            playbackType: 'direct',
-            quality: 'HD_44',
-            rgInfo: {
-                trackReplayGain: 0,
-                trackPeakAmplitude: 1,
-                albumReplayGain: 0,
-                albumPeakAmplitude: 1,
-            },
-        });
+    test('passes failed sources to the picker and skips the cache', async () => {
+        pickStreamMock.mockResolvedValueOnce({ url: 'a', source: 'default' });
+        pickStreamMock.mockResolvedValueOnce({ url: 'b', source: 'pooh' });
 
-        const result = await api.getStreamUrl('123', 'LOSSLESS');
+        await api.getStreamUrl(ID, 'LOSSLESS');
+        const retry = await api.getStreamUrl(ID, 'LOSSLESS', { exclude: ['default'] });
 
-        expect(result).toEqual({
-            url: 'blob:https://app.example/protected',
-            provider: 'legacy',
-            playbackType: 'direct',
-            quality: 'HD_44',
-            rgInfo: {
-                trackReplayGain: 0,
-                trackPeakAmplitude: 1,
-                albumReplayGain: 0,
-                albumPeakAmplitude: 1,
-            },
-        });
-        expect(api.getDeezerStreamUrl).not.toHaveBeenCalled();
-        expect(api.getTrack).not.toHaveBeenCalled();
-    });
-
-    test('uses Deezer when it resolves a fallback stream URL', async () => {
-        api.getDeezerStreamUrl.mockResolvedValue({
-            url: 'https://audio.example/deezer.flac',
-            format: 'FLAC',
-            provider: 'deezer',
-            rgInfo: {
-                trackReplayGain: -2,
-                trackPeakAmplitude: 0.8,
-                albumReplayGain: -3,
-                albumPeakAmplitude: 0.85,
-            },
-        });
-
-        const result = await api.getStreamUrl('123', 'LOSSLESS');
-
-        expect(result.url).toBe('https://audio.example/deezer.flac');
-        expect(api.getUnifiedPlaybackStreamUrl).toHaveBeenCalledWith(
-            '123',
+        expect(retry.source).toBe('pooh');
+        expect(pickStreamMock).toHaveBeenLastCalledWith(
+            ID,
             'LOSSLESS',
-            expect.objectContaining({ track: expect.objectContaining({ id: '123' }) })
+            expect.objectContaining({ exclude: ['default'] })
         );
-        expect(api.getTrack).not.toHaveBeenCalled();
     });
 
-    test('does not call HiFi streaming APIs when no streaming instances are available', async () => {
-        settings.getInstances.mockResolvedValue([]);
+    test('plays the default source directly when the picker is unreachable', async () => {
+        pickStreamMock.mockRejectedValue(new Error('network'));
+        directStreamMock.mockReturnValue({ url: `https://tracks.monochrome.st/track/${ID}` });
 
-        await expect(api.getStreamUrl('123', 'LOSSLESS')).rejects.toThrow(
-            'Could not resolve stream URL from Unified Playback or Deezer'
-        );
-        expect(api.getTrack).not.toHaveBeenCalled();
+        const result = await api.getStreamUrl(ID, 'LOSSLESS');
+
+        expect(result.url).toBe(`https://tracks.monochrome.st/track/${ID}`);
+        expect(result.source).toBe('default');
+    });
+
+    test('rejects with NO_SOURCE when no source has the track', async () => {
+        pickStreamMock.mockResolvedValue(null);
+
+        await expect(api.getStreamUrl(ID, 'LOSSLESS')).rejects.toMatchObject({ code: 'NO_SOURCE' });
+    });
+
+    test('caches picked streams per track and quality', async () => {
+        pickStreamMock.mockResolvedValue({ url: 'a', source: 'default' });
+
+        await api.getStreamUrl(ID, 'LOSSLESS');
+        await api.getStreamUrl(ID, 'LOSSLESS');
+
+        expect(pickStreamMock).toHaveBeenCalledTimes(1);
     });
 });

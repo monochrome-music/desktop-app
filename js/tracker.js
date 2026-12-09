@@ -125,7 +125,7 @@ function artistPictureHTML(name, imgAttrs = '') {
         <picture style="display: contents;">
             <source srcset="${artistImageUrl(name, 'jxl')}" type="image/jxl">
             <source srcset="${artistImageUrl(name, 'webp')}" type="image/webp">
-            <img crossorigin="anonymous" referrerpolicy="no-referrer" src="${artistImageUrl(name, 'jpg')}" alt="${escapeHtml(name)}" ${imgAttrs} onerror="this.src='images/monochrome_logo.svg'">
+            <img crossorigin="anonymous" referrerpolicy="no-referrer" src="${artistImageUrl(name, 'jpg')}" alt="${escapeHtml(name)}" ${imgAttrs} onerror="this.src='/images/monochrome_logo.svg'">
         </picture>
     `;
 }
@@ -151,7 +151,7 @@ function setArtistHeaderImage(imgEl, name) {
     imgEl.onerror = function () {
         picture.querySelectorAll('source').forEach((s) => s.remove());
         this.onerror = null;
-        this.src = 'images/monochrome_logo.svg';
+        this.src = '/images/monochrome_logo.svg';
     };
     imgEl.src = artistImageUrl(name, 'jpg');
 }
@@ -183,15 +183,6 @@ function parseDuration(durationStr) {
 
 function getDirectUrl(rawUrl) {
     if (!rawUrl) return null;
-
-    // Only return URLs that are known to be direct audio links
-    if (rawUrl.includes('pillows.su/f/')) {
-        const match = rawUrl.match(/pillows\.su\/f\/([a-f0-9]+)/);
-        if (match) return `https://api.pillows.su/api/download/${match[1]}`;
-    } else if (rawUrl.includes('music.froste.lol/song/')) {
-        const match = rawUrl.match(/music\.froste\.lol\/song\/([a-f0-9]+)/);
-        if (match) return `https://music.froste.lol/song/${match[1]}/download`;
-    }
 
     // For other URLs, check if they look like direct audio files
     const audioExtensions = ['.mp3', '.m4a', '.flac', '.wav', '.ogg', '.aac'];
@@ -339,11 +330,11 @@ export function createProjectCardHTML(era, _artist, sheetId, trackCount) {
     return `
         <div class="card" data-tracker-project-id="${encodeURIComponent(era.name)}" data-sheet-id="${sheetId}" style="cursor: pointer;">
             <div class="card-image-wrapper">
-                <img crossorigin="anonymous" referrerpolicy="no-referrer" src="${era.cover_art || 'images/monochrome_logo.svg'}"
+                <img crossorigin="anonymous" referrerpolicy="no-referrer" src="${era.cover_art || '/images/monochrome_logo.svg'}"
                      alt="${escapeHtml(era.name)}"
                      class="card-image"
                      loading="lazy"
-                     onerror="this.src='images/monochrome_logo.svg'">
+                     onerror="this.src='/images/monochrome_logo.svg'">
                 <button class="like-btn card-like-btn" data-action="toggle-like" data-type="tracker-project" title="Add to Liked">
                     ${SVG_HEART(20)}
                 </button>
@@ -605,10 +596,10 @@ export async function renderTrackerProjectPage(sheetId, projectName, container, 
     const addToPlaylistBtn = document.getElementById('add-album-to-playlist-btn');
 
     // Set album page content
-    imageEl.src = era.cover_art || 'images/monochrome_logo.svg';
+    imageEl.src = era.cover_art || '/images/monochrome_logo.svg';
     imageEl.style.backgroundColor = '';
     imageEl.onerror = function () {
-        this.src = 'images/monochrome_logo.svg';
+        this.src = '/images/monochrome_logo.svg';
     };
 
     titleEl.textContent = era.name;
@@ -742,7 +733,7 @@ export async function renderUnreleasedPage(container) {
     container.innerHTML = `
         <h2 class="section-title">Unreleased Music</h2>
         <p style="color: var(--muted-foreground); margin-bottom: 1.5rem; font-size: 0.9rem;">
-            Unreleased Songs & Info Provided By <a href="https://artistgrid.cx" target="_blank" style="text-decoration: underline;">ArtistGrid</a>. Consider Donating to Them.
+            Unreleased songs and info provided by <a href="https://artistgrid.cx" target="_blank" rel="noopener" style="text-decoration: underline;">ArtistGrid</a>. Consider donating to them.
         </p>
         <div style="margin-bottom: 1.5rem;">
             <input 
@@ -891,10 +882,10 @@ export async function renderTrackerTrackPage(trackId, container, _ui) {
     const tracklistContainer = document.getElementById('album-detail-tracklist');
     const playBtn = document.getElementById('play-album-btn');
 
-    imageEl.src = era.cover_art || 'images/monochrome_logo.svg';
+    imageEl.src = era.cover_art || '/images/monochrome_logo.svg';
     imageEl.style.backgroundColor = '';
     imageEl.onerror = function () {
-        this.src = 'images/monochrome_logo.svg';
+        this.src = '/images/monochrome_logo.svg';
     };
 
     titleEl.textContent = currentTrack.title;

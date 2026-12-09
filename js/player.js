@@ -5,12 +5,11 @@ import {
     getTrackTitle,
     getTrackArtistsHTML,
     getTrackYearDisplay,
-    createQualityBadgeHTML,
     escapeHtml,
-    deriveTrackQuality,
-    formatQualityBadgeText,
     normalizeQualityToken,
 } from './utils.js';
+import { probeStream, servedBadgeHTML } from './stream-badge.js';
+import { reportPlayback } from './source-picker.js';
 import {
     queueManager,
     replayGainSettings,
@@ -19,21 +18,21 @@ import {
     audioEffectsSettings,
     radioSettings,
     autoplaySettings,
-    binauralDspSettings,
     contentBlockingSettings,
-    nativeOsAtmosSettings,
-    crossfadeSettings,
 } from './storage.js';
 import { audioContextManager } from './audio-context.js';
-import { isIos, isSafari, isEdge } from './platform-detection.js';
+import { isIos, isSafari } from './platform-detection.js';
 import { db } from './db.js';
 import { getProxyUrl } from './proxy-utils.js';
 import { getReplayGainScale } from './replay-gain.js';
 import { waveformGenerator } from './waveform.js';
 
-import { SVG_CLOCK, SVG_ATMOS, SVG_TRIANGLE_ALERT, SVG_PLAY, SVG_PAUSE } from './icons.js';
+import { SVG_CLOCK, SVG_PLAY, SVG_PAUSE, SVG_PLAY_LARGE, SVG_PAUSE_LARGE } from './icons.js';
 import { UIRenderer } from './ui.js';
 import { MediaSession } from '@capgo/capacitor-media-session';
+import { withPlaybackSession } from './playback-session.js';
+
+const PLAYBACK_POSITION_KEY = 'monochrome-playback-position';
 
 export class Player {
     static #instance = null;
@@ -81,8 +80,6 @@ export class Player {
         this.seekSequence = 0;
         this.currentRgValues = null;
         this.userVolume = parseFloat(localStorage.getItem('volume') || '0.7');
-        this.isFallbackRetry = false;
-        this.isFallbackInProgress = false;
         this.autoplayBlocked = false;
         this.isLoadingTrack = false;
         this.isIOS = isIos;
@@ -127,6 +124,34 @@ export class Player {
             this.video.addEventListener('exact-seek-request', handleExactSeekRequest);
         }
 
+        const bufferingOn = (e) => {
+            if (e.target !== this.activeElement || e.target.paused) return;
+            clearTimeout(this.bufferingTimer);
+            this.bufferingTimer = setTimeout(() => {
+                const el = this.activeElement;
+                if (el === e.target && !el.paused && el.readyState < 3) this.setBuffering(true);
+            }, 350);
+        };
+        const bufferingOff = (e) => {
+            if (e.target !== this.activeElement) return;
+            clearTimeout(this.bufferingTimer);
+            this.setBuffering(false);
+            this.renderPlayState();
+        };
+        const onPlay = (e) => {
+            if (e.target !== this.activeElement) return;
+            if (e.target.readyState < 3) this.setBuffering(true);
+            this.renderPlayState();
+        };
+        [...this.audioElements, this.video].filter(Boolean).forEach((element) => {
+            element.addEventListener('waiting', bufferingOn);
+            element.addEventListener('stalled', bufferingOn);
+            element.addEventListener('play', onPlay);
+            ['playing', 'pause', 'error', 'emptied', 'ended'].forEach((type) =>
+                element.addEventListener(type, bufferingOff)
+            );
+        });
+
         // Apply audio effects when track is ready
         this.audioElements.forEach((element) => {
             element.addEventListener('canplay', () => {
@@ -139,9 +164,9 @@ export class Player {
             });
         }
 
-        this.shakaReady = this._initShaka();
-
         this.loadQueueState();
+        this.restorePlaybackPosition();
+        this.trackPlaybackPosition();
         await this.setupMediaSession();
 
         this.radioEnabled = radioSettings.isEnabled();
@@ -187,124 +212,6 @@ export class Player {
 
         this._setupVideoSync();
         this._setupAnimatedCoverSync();
-    }
-
-    async _initShaka() {
-        try {
-            const waitForImagesLoading = () => {
-                const images = Array.from(document.images).filter((img) => !img.complete);
-                if (images.length === 0) return Promise.resolve();
-                return Promise.all(
-                    images.map(
-                        (img) =>
-                            new Promise((res) => {
-                                img.onload = img.onerror = res;
-                            })
-                    )
-                );
-            };
-
-            if (document.readyState !== 'complete') {
-                await new Promise((resolve) => window.addEventListener('load', resolve));
-            }
-            await waitForImagesLoading();
-
-            const shaka = await import('shaka-player');
-            shaka.polyfill.installAll();
-            if (!shaka.Player.isBrowserSupported()) {
-                console.error('Browser not supported for Shaka Player');
-                return;
-            }
-
-            this.shakaPlayer = new shaka.Player();
-            this.configureShakaPlayer(this.shakaPlayer, shaka, { updateQualityBadge: true });
-
-            this.shakaInitialized = false;
-
-            setInterval(this.evaluateCrossCodecAbr.bind(this), 3000);
-        } catch (e) {
-            console.error('Shaka Player initialization failed:', e);
-        }
-    }
-
-    configureShakaPlayer(shakaPlayer, shaka, { updateQualityBadge = false } = {}) {
-        shakaPlayer.configure({
-            streaming: {
-                bufferingGoal: 30,
-                rebufferingGoal: 2,
-                bufferBehind: 30,
-                jumpLargeGaps: true,
-            },
-            abr: {
-                enabled: true,
-                defaultBandwidthEstimate: 100000,
-                switchInterval: 1,
-                bandwidthDowngradeTarget: 0.8,
-                restrictToElementSize: false,
-            },
-            mediaSource: {
-                codecSwitchingStrategy: 'smooth',
-                useSourceElements: false,
-            },
-        });
-        shakaPlayer.getNetworkingEngine()?.registerRequestFilter((type, request) => {
-            if (type === shaka.net.NetworkingEngine.RequestType.SEGMENT) {
-                const uris = request.uris;
-                for (let i = 0; i < uris.length; i++) {
-                    if (uris[i].includes('tidal.com')) {
-                        uris[i] = getProxyUrl(uris[i]);
-                    }
-                }
-            }
-        });
-        if (updateQualityBadge) {
-            shakaPlayer.addEventListener('adaptation', this.updateAdaptiveQualityBadge.bind(this));
-            shakaPlayer.addEventListener('variantchanged', this.updateAdaptiveQualityBadge.bind(this));
-        }
-    }
-
-    isCrossfadeShakaStream(streamInfo) {
-        const streamUrl = String(streamInfo?.url || '');
-        const playbackType = String(streamInfo?.playbackType || '').toLowerCase();
-        const delivery = String(streamInfo?.delivery || '').toLowerCase();
-        const mimeType = String(streamInfo?.mimeType || streamInfo?.mediaMimeType || '').toLowerCase();
-        const isHls =
-            playbackType === 'hls' || delivery === 'hls' || mimeType.includes('mpegurl') || streamUrl.includes('.m3u8');
-        const isDash =
-            !isHls &&
-            (playbackType.includes('dash') ||
-                delivery === 'dash' ||
-                mimeType.includes('dash') ||
-                streamUrl.startsWith('data:') ||
-                streamUrl.includes('.mpd'));
-
-        return (
-            isDash ||
-            (isHls && !isSafari && !isIos) ||
-            (streamUrl.startsWith('blob:') && playbackType !== 'direct' && playbackType !== 'hls')
-        );
-    }
-
-    async createCrossfadeShakaPlayer(element, streamInfo) {
-        await this.shakaReady;
-        const shaka = await import('shaka-player');
-        shaka.polyfill.installAll();
-        if (!shaka.Player.isBrowserSupported()) {
-            throw new Error('Shaka Player is not supported for crossfade playback');
-        }
-
-        const player = new shaka.Player();
-        this.configureShakaPlayer(player, shaka);
-        await player.attach(element);
-
-        const shakaMimeType = null;
-        try {
-            await player.load(getProxyUrl(streamInfo.url), null, shakaMimeType);
-            return player;
-        } catch (error) {
-            await player.destroy().catch(() => {});
-            throw error;
-        }
     }
 
     _setupAnimatedCoverSync() {
@@ -392,7 +299,7 @@ export class Player {
         const curvedVolume = exponentialVolumeSettings.applyCurve(this.userVolume);
 
         // Calculate effective volume
-        return Math.max(0, Math.min(1, curvedVolume * scale));
+        return Math.max(0, Math.min(1, curvedVolume * scale * (this._sleepFade ?? 1)));
     }
 
     applyAudioEffects() {
@@ -486,6 +393,7 @@ export class Player {
                         setImgSrcset(coverEl);
                     }
                 }
+                this.ensureNowPlayingCover(track);
                 if (titleEl) {
                     this.updateNowPlayingTitle(track);
                 }
@@ -514,6 +422,122 @@ export class Player {
                 this.updateMediaSession(track);
             }
         }
+    }
+
+    savePlaybackPosition() {
+        const el = this.activeElement;
+        const track = this.currentTrack;
+        if (!track || !el) return;
+        if (!(el.src || el.currentSrc)) return;
+        const time = el.currentTime;
+        const duration = el.duration || track.duration || 0;
+        try {
+            if (!time || (duration && duration - time < 5)) {
+                localStorage.removeItem(PLAYBACK_POSITION_KEY);
+            } else {
+                localStorage.setItem(
+                    PLAYBACK_POSITION_KEY,
+                    JSON.stringify({ id: String(track.id), time: Math.floor(time * 10) / 10 })
+                );
+            }
+        } catch {}
+    }
+
+    restorePlaybackPosition() {
+        this.resumePosition = 0;
+        const track = this.currentTrack;
+        if (!track) return;
+        let saved = null;
+        try {
+            saved = JSON.parse(localStorage.getItem(PLAYBACK_POSITION_KEY) || 'null');
+        } catch {}
+        if (!saved || saved.id !== String(track.id) || !(saved.time > 0)) return;
+        this.resumePosition = saved.time;
+        const duration = track.duration || 0;
+        const pct = duration ? Math.min(100, (saved.time / duration) * 100) : 0;
+        document.querySelectorAll('#progress-fill, #fs-progress-fill').forEach((el) => (el.style.width = `${pct}%`));
+        document
+            .querySelectorAll('#current-time, #fs-current-time')
+            .forEach((el) => (el.textContent = formatTime(saved.time)));
+    }
+
+    trackPlaybackPosition() {
+        let last = 0;
+        const onTime = (e) => {
+            if (e.target !== this.activeElement) return;
+            const now = Date.now();
+            if (now - last < 3000) return;
+            last = now;
+            this.savePlaybackPosition();
+        };
+        const onPause = (e) => {
+            if (e.target === this.activeElement) this.savePlaybackPosition();
+        };
+        [...this.audioElements, this.video].filter(Boolean).forEach((element) => {
+            element.addEventListener('timeupdate', onTime);
+            element.addEventListener('pause', onPause);
+            element.addEventListener('seeked', onPause);
+        });
+        window.addEventListener('pagehide', () => this.savePlaybackPosition());
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'hidden') this.savePlaybackPosition();
+        });
+    }
+
+    ensureNowPlayingCover(track, imgEl = document.querySelector('.now-playing-bar .cover')) {
+        if (!track || !imgEl || imgEl.tagName !== 'IMG' || track.isLocal || track.type === 'video') return;
+        const fallback = '/images/monochrome_logo.svg';
+        const lookup = async () => {
+            const key = `${track.id}:${track.album?.id ?? ''}`;
+            this._coverLookups ??= new Map();
+            if (this._coverLookups.has(key)) return this._coverLookups.get(key);
+            const pending = (async () => {
+                let cover = null;
+                if (track.album?.id) {
+                    cover = (await this.api.getAlbum(track.album.id).catch(() => null))?.album?.cover || null;
+                }
+                if (
+                    !cover &&
+                    track.id &&
+                    !track.isPodcast &&
+                    !track.isTracker &&
+                    !/^(podcast_|tracker-)/.test(String(track.id))
+                ) {
+                    const meta = await this.api.getTrackMetadata(track.id).catch(() => null);
+                    cover = meta?.album?.cover || meta?.image || meta?.cover || null;
+                }
+                return cover;
+            })();
+            this._coverLookups.set(key, pending);
+            return pending;
+        };
+        const apply = async () => {
+            const cover = await lookup();
+            const url = cover && this.api.getCoverUrl(cover);
+            if (!url || url === fallback || this.currentTrack?.id !== track.id) return;
+            track.album = { ...(track.album || {}), cover };
+            const current = document.querySelector('.now-playing-bar .cover');
+            if (current?.tagName === 'IMG') {
+                current.removeAttribute('srcset');
+                current.src = url;
+            }
+            this.updateMediaSession(track);
+            void this.saveQueueState().catch(() => {});
+        };
+        const src = imgEl.getAttribute('src') || '';
+        if (!src || src.endsWith(fallback)) {
+            void apply();
+            return;
+        }
+        imgEl.addEventListener(
+            'error',
+            () => {
+                imgEl.removeAttribute('srcset');
+                imgEl.src = fallback;
+                void apply();
+            },
+            { once: true }
+        );
     }
 
     async saveQueueState() {
@@ -678,103 +702,19 @@ export class Player {
 
                 if (!this.canCrossfadeStream(track, crossfadeStreamInfo)) continue;
 
-                // A second Shaka instance is required for real overlap. A preload
-                // manager owned by the current player cannot decode into the
-                // inactive media element while the current track is still playing.
-                if (crossfadeSettings.isEnabled() && this.isCrossfadeShakaStream(crossfadeStreamInfo)) {
+                // Prime the actual handoff element. A throwaway Audio would consume a
+                // signed URL and then force the transition to request the same stream again.
+                if (!streamUrl.startsWith('blob:')) {
                     const preloader = this.audioElements.find((element) => element !== this.activeElement);
                     if (preloader) {
                         preloader.pause();
                         preloader.removeAttribute('src');
                         preloader.load();
-                        try {
-                            if (this.crossfadePreloadPlayer && this.crossfadePreloadPlayer !== this.shakaPlayer) {
-                                await this.crossfadePreloadPlayer.destroy().catch(() => {});
-                                this.crossfadePreloadPlayer = null;
-                            }
-                            const crossfadeShakaPlayer = await this.createCrossfadeShakaPlayer(
-                                preloader,
-                                crossfadeStreamInfo
-                            );
-                            if (this.preloadAbortController.signal.aborted) {
-                                await crossfadeShakaPlayer.destroy().catch(() => {});
-                                break;
-                            }
-                            this.crossfadePreloadPlayer = crossfadeShakaPlayer;
-                            crossfadeStreamInfo.crossfadeShakaPlayer = crossfadeShakaPlayer;
-                            crossfadeStreamInfo.preloader = preloader;
-                        } catch (error) {
-                            console.warn('Unable to preload the next adaptive stream for crossfade:', error);
-                        }
-                    }
-                    continue;
-                }
-
-                // Warm connection and pre-fetch adaptive manifests.
-                if (!streamUrl.startsWith('blob:')) {
-                    const shakaPreloadMimeType = null;
-                    if (streamUrl.includes('.mpd') || streamUrl.includes('.m3u8')) {
-                        if (
-                            this.shakaInitialized &&
-                            this.shakaPlayer &&
-                            typeof this.shakaPlayer.preload === 'function'
-                        ) {
-                            try {
-                                let preloadConfig = undefined;
-                                if (typeof this.shakaPlayer.getConfiguration === 'function') {
-                                    preloadConfig = this.shakaPlayer.getConfiguration();
-                                    const stats =
-                                        typeof this.shakaPlayer.getStats === 'function'
-                                            ? this.shakaPlayer.getStats()
-                                            : null;
-                                    if (stats && stats.estimatedBandwidth) {
-                                        preloadConfig.abr.defaultBandwidthEstimate = stats.estimatedBandwidth;
-                                    }
-
-                                    // Lock the preload to the exact current audio codec to prevent ABR mismatch,
-                                    // which forces the player to discard and re-fetch chunks on slow connections.
-                                    preloadConfig.abr.enabled = false;
-                                    try {
-                                        const variants =
-                                            typeof this.shakaPlayer.getVariantTracks === 'function'
-                                                ? this.shakaPlayer.getVariantTracks()
-                                                : [];
-                                        const activeVariant = variants.find((v) => v.active);
-                                        if (activeVariant && activeVariant.audioCodec) {
-                                            preloadConfig.preferredAudioCodecs = [activeVariant.audioCodec];
-                                        }
-                                    } catch (_e) {}
-                                }
-                                const preloadManager = await this.shakaPlayer.preload(
-                                    streamUrl,
-                                    null,
-                                    shakaPreloadMimeType,
-                                    preloadConfig
-                                );
-                                crossfadeStreamInfo.preloadManager = preloadManager;
-                            } catch (_e) {
-                                // Ignore preload errors, will just load fresh
-                            }
-                        } else {
-                            fetch(streamUrl, { method: 'GET', signal: this.preloadAbortController.signal }).catch(
-                                () => {}
-                            );
-                        }
-                    } else {
-                        // Prime the actual handoff element. A throwaway Audio would consume a
-                        // signed URL and then
-                        // force the transition to request the same stream again.
-                        const preloader = this.audioElements.find((element) => element !== this.activeElement);
-                        if (preloader) {
-                            preloader.pause();
-                            preloader.removeAttribute('src');
-                            preloader.load();
-                            preloader.preload = 'auto';
-                            preloader.src = getProxyUrl(streamUrl);
-                            preloader.load();
-                            crossfadeStreamInfo.preloader = preloader;
-                            crossfadeStreamInfo.preloadedUrl = preloader.src;
-                        }
+                        preloader.preload = 'auto';
+                        preloader.src = getProxyUrl(streamUrl);
+                        preloader.load();
+                        crossfadeStreamInfo.preloader = preloader;
+                        crossfadeStreamInfo.preloadedUrl = preloader.src;
                     }
                 }
             } catch (error) {
@@ -808,35 +748,13 @@ export class Player {
 
     backfillReplayGainFromTrack(_track, _currentSequence) {}
 
-    async teardownShakaForNativePlayback() {
-        if (!this.shakaInitialized || !this.shakaPlayer) return;
-
-        try {
-            await this.shakaPlayer.unload();
-        } catch (error) {
-            console.warn('Failed to unload Shaka before native playback:', error);
-        }
-
-        try {
-            if (typeof this.shakaPlayer.detach === 'function') {
-                await this.shakaPlayer.detach();
-            }
-        } catch (error) {
-            console.warn('Failed to detach Shaka before native playback:', error);
-        } finally {
-            this.shakaInitialized = false;
-        }
-    }
-
     async prepareNativePlayback(element, streamUrl, { singleUse = false } = {}) {
-        await this.teardownShakaForNativePlayback();
-
         element.pause();
         element.removeAttribute('src');
         element.load();
         element.preload = singleUse ? 'none' : 'auto';
         element.src = getProxyUrl(streamUrl);
-        // Safari needs an explicit load after replacing a failed MSE/Shaka source.
+        // Safari needs an explicit load after replacing a failed source.
         element.load();
     }
 
@@ -845,19 +763,6 @@ export class Player {
         if (!cachedStreamInfo || (expectedStreamInfo && cachedStreamInfo !== expectedStreamInfo)) return;
 
         this.preloadCache.delete(trackId);
-
-        const preloadManager = cachedStreamInfo.preloadManager;
-        cachedStreamInfo.preloadManager = null;
-        if (preloadManager && typeof preloadManager.destroy === 'function') {
-            await preloadManager.destroy().catch(() => {});
-        }
-
-        const crossfadePlayer = cachedStreamInfo.crossfadeShakaPlayer;
-        cachedStreamInfo.crossfadeShakaPlayer = null;
-        if (crossfadePlayer && crossfadePlayer !== this.shakaPlayer) {
-            await crossfadePlayer.destroy().catch(() => {});
-            if (this.crossfadePreloadPlayer === crossfadePlayer) this.crossfadePreloadPlayer = null;
-        }
 
         const preloader = cachedStreamInfo.preloader;
         cachedStreamInfo.preloader = null;
@@ -887,30 +792,7 @@ export class Player {
         }
 
         this.currentStreamInfo = streamInfo;
-
-        const isHlsManifest =
-            streamInfo.playbackType === 'hls' ||
-            streamInfo.delivery === 'hls' ||
-            streamInfo.mimeType?.includes('mpegurl') ||
-            (typeof streamUrl === 'string' && streamUrl.includes('.m3u8'));
-
-        const isDashManifest =
-            !isHlsManifest &&
-            (streamInfo.playbackType === 'dash' ||
-                streamInfo.delivery === 'dash' ||
-                streamInfo.mimeType?.includes('dash') ||
-                (typeof streamUrl === 'string' && (streamUrl.startsWith('data:') || streamUrl.includes('.mpd'))));
-
-        const requiresShaka =
-            !track.isLocal &&
-            (isDashManifest ||
-                (streamUrl.startsWith('blob:') &&
-                    streamInfo.playbackType !== 'direct' &&
-                    streamInfo.playbackType !== 'hls') ||
-                (isHlsManifest && !isSafari && !isIos));
-        if (requiresShaka && (!this.shakaPlayer || this.shakaPlayer.getMediaElement() !== activeElement)) {
-            return false;
-        }
+        this.refreshServedQuality(track, streamInfo);
 
         if (streamInfo.rgInfo) {
             this.currentRgValues = streamInfo.rgInfo;
@@ -922,17 +804,6 @@ export class Player {
             this.currentRgValues = null;
             this.applyReplayGain();
             this.backfillReplayGainFromTrack(track, currentSequence);
-        }
-
-        const deezerHiResFallback =
-            streamInfo.provider === 'deezer' &&
-            (streamInfo.deezerHiRes || deriveTrackQuality(track) === 'HI_RES_LOSSLESS');
-        track.deezerHiResFallback = deezerHiResFallback;
-        if (this.currentTrack?.id === track.id) {
-            this.currentTrack.deezerHiResFallback = deezerHiResFallback;
-        }
-        if (deezerHiResFallback) {
-            this.updateNowPlayingTitle(track);
         }
 
         const retryImmediateHandoff = async (error) => {
@@ -947,47 +818,15 @@ export class Player {
             await this.playTrackFromQueue(startTime, recursiveCount, false);
         };
 
-        const skipPlay = Symbol('skip-immediate-play');
-        let handoffPromise = Promise.resolve();
+        activeElement.src = streamUrl;
+        this.applyAudioEffects();
 
-        if (requiresShaka) {
-            const loadTarget = streamInfo.preloadManager || streamUrl;
-            const shakaMimeType = null;
-            handoffPromise =
-                startTime > 0
-                    ? this.shakaPlayer.load(loadTarget, startTime, shakaMimeType)
-                    : this.shakaPlayer.load(loadTarget, null, shakaMimeType);
-            this.shakaInitialized = true;
-
-            handoffPromise = handoffPromise.then(() => {
-                if (this.playbackSequence !== currentSequence || this.currentTrack?.id !== track.id) {
-                    return skipPlay;
-                }
-
-                this.applyAudioEffects();
-                const savedAdaptiveQuality = localStorage.getItem('adaptive-playback-quality') || 'auto';
-                this.forceQuality(savedAdaptiveQuality);
-                this.updateAdaptiveQualityBadge();
-
-                return this.safePlay(activeElement);
-            });
-        } else {
-            activeElement.src = streamUrl;
-            this.applyAudioEffects();
-            this.updateAdaptiveQualityBadge();
-
-            if (startTime > 0) {
-                activeElement.currentTime = startTime;
-            }
-            handoffPromise = this.safePlay(activeElement);
+        if (startTime > 0) {
+            activeElement.currentTime = startTime;
         }
 
-        void handoffPromise
+        void this.safePlay(activeElement)
             .then((played) => {
-                if (played === skipPlay) {
-                    return;
-                }
-
                 if (!played) {
                     return retryImmediateHandoff(new Error('Immediate handoff did not start playback')).catch(
                         console.error
@@ -1136,12 +975,9 @@ export class Player {
         await this.playTrackFromQueue();
     }
 
-    async playTrackFromQueue(startTime = 0, recursiveCount = 0, isRetry = false, options = {}) {
-        await this.shakaReady;
+    async playTrackFromQueue(startTime = 0, recursiveCount = 0, _isRetry = false, options = {}) {
+        this.resumePosition = 0;
         const { preserveGestureToken = false, preparedPlayback = null } = options;
-        if (!isRetry) {
-            this.isFallbackRetry = false;
-        }
 
         const currentSequence = ++this.playbackSequence;
         const currentQueue = this.shuffleActive ? this.shuffledQueue : this.queue;
@@ -1221,13 +1057,6 @@ export class Player {
             this.hls = null;
         }
 
-        // Retain the initialized Shaka player if we are remaining on the same HTMLMediaElement
-        if (this.shakaInitialized && this.shakaPlayer) {
-            if (this.shakaPlayer.getMediaElement() !== activeElement) {
-                await this.teardownShakaForNativePlayback();
-            }
-        }
-
         if (inactiveElement) {
             inactiveElement.pause();
             inactiveElement.src = '';
@@ -1241,13 +1070,9 @@ export class Player {
 
         if (activeElement && !preparedPlayback) {
             activeElement.pause();
-            // Let Shaka overwrite the activeElement's decoder pipeline gracefully if we're carrying it over.
-            // It manages its own buffering teardown implicitly when `load()` is executed.
-            if (!this.shakaInitialized) {
-                activeElement.src = '';
-                activeElement.removeAttribute('src');
-                activeElement.load();
-            }
+            activeElement.src = '';
+            activeElement.removeAttribute('src');
+            activeElement.load();
         }
 
         audioContextManager.changeSource(activeElement);
@@ -1299,6 +1124,7 @@ export class Player {
                         imgEl.removeAttribute('sizes');
                     }
                 }
+                this.ensureNowPlayingCover(track, imgEl);
             }
             if (this.audio) {
                 const isInFullscreen = document.getElementById('fullscreen-cover-overlay')?.style.display === 'flex';
@@ -1449,28 +1275,6 @@ export class Player {
 
                 if (streamUrl.includes('.m3u8') || streamUrl.includes('application/vnd.apple.mpegurl')) {
                     await this.setupHlsVideo(activeElement, streamUrl, null);
-                } else if (streamUrl.startsWith('blob:') || streamUrl.includes('.mpd')) {
-                    await this.shakaPlayer.attach(activeElement);
-
-                    const loadTarget =
-                        track.type == 'video' && this.preloadCache.has(track.id)
-                            ? this.preloadCache.get(track.id).preloadManager || streamUrl
-                            : streamUrl;
-
-                    try {
-                        await this.shakaPlayer.load(getProxyUrl(loadTarget));
-                    } catch (e) {
-                        console.error('PreloadManager load Error:', e);
-                        if (loadTarget !== streamUrl) await this.shakaPlayer.load(getProxyUrl(streamUrl));
-                        else throw e;
-                    }
-
-                    this.shakaInitialized = true;
-
-                    const savedAdaptiveQuality = localStorage.getItem('adaptive-playback-quality') || 'auto';
-                    this.forceQuality(savedAdaptiveQuality);
-
-                    this.updateAdaptiveQualityBadge();
                 } else {
                     activeElement.src = streamUrl;
                 }
@@ -1497,12 +1301,13 @@ export class Player {
                     return;
                 }
 
-                // Tidal: Try to get ReplayGain from manifest first, supplement with track info if needed
-                const cachedStreamInfo = preparedPlayback ? null : this.preloadCache.get(track.id);
+                // Manifest ReplayGain: prefer it, supplement with track info if needed
+                const cachedPreload = this.preloadCache.get(track.id);
+                const cachedStreamInfo = preparedPlayback ? null : cachedPreload;
                 const streamInfoPromise = preparedPlayback?.streamInfo
                     ? Promise.resolve(preparedPlayback.streamInfo)
                     : cachedStreamInfo
-                      ? Promise.resolve(cachedStreamInfo)
+                      ? Promise.resolve({ ...cachedStreamInfo, url: withPlaybackSession(cachedStreamInfo.url) })
                       : this.api.getStreamUrl(track.id, this.quality, { track });
 
                 // We only need the legacy track info if we missed getting ReplayGain from the manifest endpoint
@@ -1532,19 +1337,7 @@ export class Player {
                     this.updateNowPlayingTitle(track);
                 }
 
-                const deezerHiResFallback =
-                    resolvedStreamInfo.provider === 'deezer' &&
-                    (resolvedStreamInfo.deezerHiRes || deriveTrackQuality(track) === 'HI_RES_LOSSLESS');
-                track.deezerHiResFallback = deezerHiResFallback;
-                if (this.currentTrack?.id === track.id) {
-                    this.currentTrack.deezerHiResFallback = deezerHiResFallback;
-                }
-                if (deezerHiResFallback) {
-                    this.updateNowPlayingTitle(track);
-                }
-
-                this.updateNowPlayingTitle(track);
-                this.updateAdaptiveQualityBadge();
+                this.refreshServedQuality(track, resolvedStreamInfo);
 
                 this.currentWaveform = resolvedStreamInfo.waveform || null;
                 this.currentSilenceBoundaries = null;
@@ -1564,92 +1357,20 @@ export class Player {
 
                 if (this.playbackSequence !== currentSequence) return;
 
-                const isHlsManifest =
-                    resolvedStreamInfo.playbackType === 'hls' ||
-                    resolvedStreamInfo.delivery === 'hls' ||
-                    resolvedStreamInfo.mimeType?.includes('mpegurl') ||
-                    (typeof streamUrl === 'string' && streamUrl.includes('.m3u8'));
-
-                const isDashManifest =
-                    !isHlsManifest &&
-                    (resolvedStreamInfo.playbackType === 'dash' ||
-                        resolvedStreamInfo.delivery === 'dash' ||
-                        resolvedStreamInfo.mimeType?.includes('dash') ||
-                        (typeof streamUrl === 'string' &&
-                            (streamUrl.startsWith('data:') || streamUrl.includes('.mpd'))));
-
-                const shouldUseShaka =
-                    streamUrl &&
-                    !track.isLocal &&
-                    (isDashManifest ||
-                        (isHlsManifest && !isSafari && !isIos) ||
-                        (streamUrl.startsWith('blob:') &&
-                            resolvedStreamInfo.playbackType !== 'direct' &&
-                            resolvedStreamInfo.playbackType !== 'hls'));
-
                 if (preparedPlayback) {
                     this.applyAudioEffects();
-                    this.updateAdaptiveQualityBadge();
                     if (activeElement.paused) {
                         const played = await this.safePlay(activeElement);
                         if (!played) return;
                     } else {
                         activeElement.dispatchEvent(new Event('play'));
                     }
-                } else if (shouldUseShaka) {
-                    // It's likely a DASH manifest URL
-                    if (this.shakaPlayer.getMediaElement() !== activeElement) {
-                        await this.shakaPlayer.attach(activeElement);
-                        this.shakaInitialized = true;
-                    }
-
-                    const loadTarget = resolvedStreamInfo.preloadManager || streamUrl;
-                    const shakaMimeType = null;
-
-                    try {
-                        if (startTime > 0) {
-                            await this.shakaPlayer.load(getProxyUrl(loadTarget), startTime, shakaMimeType);
-                        } else {
-                            await this.shakaPlayer.load(getProxyUrl(loadTarget), null, shakaMimeType);
-                        }
-                    } catch (e) {
-                        console.error('PreloadManager load Error:', e);
-                        try {
-                            if (loadTarget !== streamUrl) {
-                                await this.shakaPlayer.load(getProxyUrl(streamUrl), null, shakaMimeType);
-                            } else {
-                                throw e;
-                            }
-                        } catch (fallbackError) {
-                            if (!cachedStreamInfo) throw fallbackError;
-
-                            // Cached protected URLs can expire or be invalidated by
-                            // preload. Evict the whole handoff state before the
-                            // retry so getStreamUrl obtains a new signed URL.
-                            await this.discardCachedPreload(track.id, cachedStreamInfo);
-                            await this.playTrackFromQueue(startTime, recursiveCount, false);
-                            return;
-                        }
-                    }
-
-                    this.shakaInitialized = true;
-                    this.applyAudioEffects();
-
-                    const savedAdaptiveQuality = localStorage.getItem('adaptive-playback-quality') || 'auto';
-                    this.forceQuality(savedAdaptiveQuality);
-
-                    this.updateAdaptiveQualityBadge();
-
-                    // Instantly trigger playback rather than explicitly waiting for 'canplay'
-                    // which delays the event loop and natively adds gap/latency
-                    await this.safePlay(activeElement);
                 } else {
                     await this.prepareNativePlayback(activeElement, streamUrl, {
                         singleUse: Boolean(resolvedStreamInfo.singleUse),
                     });
                     if (this.playbackSequence !== currentSequence) return;
                     this.applyAudioEffects();
-                    this.updateAdaptiveQualityBadge();
 
                     if (startTime > 0) {
                         await this.seekTo(startTime);
@@ -1667,22 +1388,9 @@ export class Player {
                 return;
             }
 
-            if (this.quality === 'HI_RES_LOSSLESS' && !this.isFallbackRetry) {
-                this.isFallbackRetry = true;
-                const originalQuality = this.quality;
-                this.quality = 'LOSSLESS';
-                this.isFallbackInProgress = true;
-                try {
-                    await this.playTrackFromQueue(startTime, recursiveCount, true);
-                    return;
-                } catch {
-                    // LOSSLESS fallback also failed - fall through to error handling below
-                } finally {
-                    this.quality = originalQuality;
-                    this.isFallbackRetry = false;
-                    this.isFallbackInProgress = false;
-                }
-
+            if (error?.code === 'CONTENT_BLOCKED') {
+                console.warn(`Attempted to play blocked track: ${trackTitle}. Skipping...`);
+                await this.playNext();
                 return;
             }
 
@@ -1691,6 +1399,8 @@ export class Player {
                 import('./downloads.js')
                     .then(({ showNotification }) => showNotification(error.message))
                     .catch(() => {});
+            } else {
+                this.reportUnavailable(track, error);
             }
         } finally {
             if (this.playbackSequence === currentSequence) {
@@ -1699,21 +1409,88 @@ export class Player {
         }
     }
 
+    setBuffering(isBuffering) {
+        if (this.isBuffering === isBuffering) return;
+        this.isBuffering = isBuffering;
+        this.renderPlayState();
+    }
+
+    renderLoader(isLoading) {
+        document
+            .querySelectorAll('.now-playing-bar, #fullscreen-cover-overlay')
+            .forEach((el) => el.classList.toggle('is-loading', isLoading));
+    }
+
+    playVisualState() {
+        if (this.isLoadingTrack || this.isBuffering) return 'loading';
+        return (this.activeElement?.paused ?? true) ? 'paused' : 'playing';
+    }
+
+    renderPlayState() {
+        const state = this.playVisualState();
+        const loading = state === 'loading';
+        this.renderLoader(loading);
+        document
+            .getElementById('fullscreen-cover-overlay')
+            ?.classList.toggle('fullscreen-paused', this.activeElement?.paused ?? true);
+        const spinner = (size) =>
+            `<svg class="animate-spin" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`;
+        const targets = [
+            [document.querySelector('.now-playing-bar .play-pause-btn'), 20, SVG_PLAY, SVG_PAUSE],
+            [document.getElementById('fs-play-pause-btn'), 32, SVG_PLAY_LARGE, SVG_PAUSE_LARGE],
+        ];
+        for (const [btn, size, play, pause] of targets) {
+            if (!btn || btn.dataset.state === state) continue;
+            btn.dataset.state = state;
+            btn.innerHTML = loading ? spinner(size) : state === 'paused' ? play(size) : pause(size);
+            btn.title = state === 'playing' ? 'Pause' : state === 'paused' ? 'Play' : 'Loading';
+        }
+    }
+
+    recoverMidPlay(element, reason) {
+        const track = this.currentTrack;
+        if (!track || track.isLocal) return false;
+        const pos = element?.currentTime || 0;
+        let rec = this.midPlayRecovery;
+        if (!rec || rec.id !== track.id || Date.now() - rec.at > 60000) {
+            if (pos < 1) return false;
+            rec = this.midPlayRecovery = { id: track.id, count: 0, pos, at: Date.now() };
+        }
+        if (rec.count >= 3) {
+            this.midPlayRecovery = null;
+            return false;
+        }
+        rec.count++;
+        rec.at = Date.now();
+        if (pos >= 1) rec.pos = pos;
+        console.warn(`${reason}, retrying (${rec.count}/3)`);
+        this.setBuffering(true);
+        const delay = 750 * 2 ** (rec.count - 1);
+        setTimeout(() => {
+            if (this.currentTrack?.id !== track.id || this.midPlayRecovery !== rec) return;
+            void this.playTrackFromQueue(rec.pos);
+        }, delay);
+        return true;
+    }
+
+    reportUnavailable(track, error) {
+        if (!track || track.isLocal) return;
+        if (this.midPlayRecovery?.id === track.id && this.recoverMidPlay(this.activeElement, 'Retry failed')) return;
+        const now = Date.now();
+        if (this.lastUnavailable?.id === track.id && now - this.lastUnavailable.at < 30000) return;
+        this.lastUnavailable = { id: track.id, at: now };
+        const title = track.title ? `"${track.title}"` : 'This track';
+        const message = `${title} isn't available from any source right now.`;
+        import('./downloads.js')
+            .then(({ showNotification }) => showNotification(message, { type: 'error', reportIssue: true, error }))
+            .catch(() => {});
+    }
+
     setLoadingState(isLoading) {
         this.isLoadingTrack = isLoading;
-        const playPauseBtn = document.querySelector('.now-playing-bar .play-pause-btn');
-        const SPINNER_20 =
-            '<svg class="animate-spin" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
-        const SPINNER_32 =
-            '<svg class="animate-spin" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
-        if (isLoading) {
-            if (playPauseBtn) playPauseBtn.innerHTML = SPINNER_20;
-            const fsBtn = document.getElementById('fs-play-pause-btn');
-            if (fsBtn) fsBtn.innerHTML = SPINNER_32;
-        } else {
-            const isPaused = this.activeElement?.paused ?? true;
-            if (playPauseBtn) playPauseBtn.innerHTML = isPaused ? SVG_PLAY(20) : SVG_PAUSE(20);
-        }
+        if (!isLoading) this.isBuffering = false;
+        clearTimeout(this.bufferingTimer);
+        this.renderPlayState();
     }
 
     resetProgressUI() {
@@ -1814,7 +1591,6 @@ export class Player {
 
         const playbackType = String(streamInfo.playbackType || '').toLowerCase();
         const mimeType = String(streamInfo.mimeType || streamInfo.mediaMimeType || '').toLowerCase();
-        if (this.isCrossfadeShakaStream(streamInfo)) return true;
         return !(
             playbackType.includes('dash') ||
             playbackType.includes('hls') ||
@@ -1855,9 +1631,6 @@ export class Player {
             if (!oldOutputGainNode) return false;
             const oldOutputGain = oldOutputGainNode.value;
             let crossfadeOutput = null;
-            let nextShakaPlayer = null;
-            let previousShakaPlayer = null;
-            let adoptedShakaPlayer = false;
 
             try {
                 nextElement.pause();
@@ -1865,34 +1638,16 @@ export class Player {
                 nextElement.playbackRate = oldElement.playbackRate;
                 nextElement.preservesPitch = oldElement.preservesPitch;
 
-                if (this.isCrossfadeShakaStream(streamInfo)) {
-                    const preloadedPlayer = streamInfo.crossfadeShakaPlayer;
-                    const hasPreparedShakaPlayer =
-                        preloadedPlayer &&
-                        streamInfo.preloader === nextElement &&
-                        preloadedPlayer.getMediaElement?.() === nextElement;
-                    if (hasPreparedShakaPlayer) {
-                        nextShakaPlayer = preloadedPlayer;
-                    } else {
-                        if (preloadedPlayer) await preloadedPlayer.destroy().catch(() => {});
-                        nextElement.removeAttribute('src');
-                        nextElement.load();
-                        nextShakaPlayer = await this.createCrossfadeShakaPlayer(nextElement, streamInfo);
-                        streamInfo.crossfadeShakaPlayer = nextShakaPlayer;
-                        streamInfo.preloader = nextElement;
-                    }
-                } else {
-                    const targetUrl = getProxyUrl(streamInfo.url);
-                    const alreadyPreloaded =
-                        streamInfo.preloader === nextElement &&
-                        (streamInfo.preloadedUrl === nextElement.src || targetUrl === nextElement.src);
-                    if (!alreadyPreloaded) {
-                        nextElement.removeAttribute('src');
-                        nextElement.load();
-                        nextElement.preload = 'auto';
-                        nextElement.src = targetUrl;
-                        nextElement.load();
-                    }
+                const targetUrl = getProxyUrl(streamInfo.url);
+                const alreadyPreloaded =
+                    streamInfo.preloader === nextElement &&
+                    (streamInfo.preloadedUrl === nextElement.src || targetUrl === nextElement.src);
+                if (!alreadyPreloaded) {
+                    nextElement.removeAttribute('src');
+                    nextElement.load();
+                    nextElement.preload = 'auto';
+                    nextElement.src = targetUrl;
+                    nextElement.load();
                 }
 
                 const canPlay = await this.waitForCanPlayOrTimeout(nextElement, 10000);
@@ -1990,18 +1745,6 @@ export class Player {
                 oldElement.pause();
                 this.currentQueueIndex = candidate.index;
 
-                if (nextShakaPlayer) {
-                    previousShakaPlayer = this.shakaPlayer;
-                    this.shakaPlayer = nextShakaPlayer;
-                    this.shakaInitialized = true;
-                    adoptedShakaPlayer = true;
-                    this.crossfadePreloadPlayer = null;
-                    streamInfo.crossfadeShakaPlayer = null;
-                    streamInfo.preloader = null;
-                    nextShakaPlayer.addEventListener('adaptation', this.updateAdaptiveQualityBadge.bind(this));
-                    nextShakaPlayer.addEventListener('variantchanged', this.updateAdaptiveQualityBadge.bind(this));
-                }
-
                 await this.playTrackFromQueue(0, 0, false, {
                     preserveGestureToken: true,
                     preparedPlayback: {
@@ -2011,12 +1754,6 @@ export class Player {
                         crossfadeOutput,
                     },
                 });
-                if (previousShakaPlayer && previousShakaPlayer !== this.shakaPlayer) {
-                    await previousShakaPlayer.destroy().catch((error) => {
-                        console.warn('Unable to release the previous adaptive player after crossfade:', error);
-                    });
-                    previousShakaPlayer = null;
-                }
                 this.preloadCache.delete(candidate.track.id);
                 crossfadeOutput = null;
                 return this.audio === nextElement && !nextElement.paused;
@@ -2025,16 +1762,6 @@ export class Player {
                 return false;
             } finally {
                 if (crossfadeOutput) crossfadeOutput.disconnect();
-                if (nextShakaPlayer && !adoptedShakaPlayer) {
-                    await nextShakaPlayer.destroy().catch(() => {});
-                    if (this.crossfadePreloadPlayer === nextShakaPlayer) {
-                        this.crossfadePreloadPlayer = null;
-                    }
-                    if (streamInfo?.crossfadeShakaPlayer === nextShakaPlayer) {
-                        streamInfo.crossfadeShakaPlayer = null;
-                        streamInfo.preloader = null;
-                    }
-                }
                 if (this.audio !== nextElement) {
                     nextElement.pause();
                     nextElement.removeAttribute('src');
@@ -2454,11 +2181,13 @@ export class Player {
 
     async handlePlayPause() {
         const el = this.activeElement;
-        const hasSource = el.src || el.currentSrc || el.srcObject || this.shakaInitialized;
+        const hasSource = el.src || el.currentSrc || el.srcObject;
 
         if (!hasSource || el.error) {
             if (this.currentTrack) {
-                await this.playTrackFromQueue(0, 0);
+                const startAt = !el.error ? this.resumePosition || 0 : 0;
+                this.resumePosition = 0;
+                await this.playTrackFromQueue(startAt, 0);
             }
             return;
         }
@@ -2880,198 +2609,40 @@ export class Player {
         if (!track) return;
         const titleEl = document.querySelector('.now-playing-bar .title');
         if (!titleEl) return;
-        const warning = track.deezerHiResFallback
-            ? `<span class="deezer-hires-warning" role="img" tabindex="0" aria-label="Hi-Res unavailable for this track. Playing in CD-quality lossless instead. That's 16-bit / 44.1 kHz FLAC.">${SVG_TRIANGLE_ALERT(16)}</span>`
-            : '';
-        titleEl.innerHTML = `${escapeHtml(getTrackTitle(track))} ${createQualityBadgeHTML(track)}${warning}`;
+        titleEl.innerHTML = `<span class="title-text"><span class="title-scroll">${escapeHtml(getTrackTitle(track))}</span></span>`;
+        const info = this.currentStreamInfo;
+        const known = info && info.codec && this.currentTrack?.id === track.id && !track.isLocal;
+        const badgeEl = document.querySelector('.now-playing-bar .np-quality');
+        if (badgeEl) badgeEl.innerHTML = known ? servedBadgeHTML(info) : '';
     }
 
-    updateAdaptiveQualityBadge() {
-        if (!this.currentTrack) return;
-
-        try {
-            const titleEl = document.querySelector('.now-playing-bar .title');
-            if (!titleEl) return;
-
-            let badgeEl = titleEl.querySelector('.shaka-quality-badge');
-            if (!badgeEl) {
-                badgeEl = document.createElement('span');
-                badgeEl.className = 'quality-badge quality-hires shaka-quality-badge';
-                badgeEl.title = 'Stream Quality';
-                titleEl.appendChild(badgeEl);
-                const staticBadge = titleEl.querySelector('.quality-badge:not(.shaka-quality-badge)');
-                if (staticBadge) staticBadge.style.display = 'none';
-            }
-
-            let activeVariant = null;
-            if (this.shakaInitialized && this.shakaPlayer) {
-                try {
-                    const variants = this.shakaPlayer.getVariantTracks();
-                    activeVariant = variants.find((t) => t.active) || null;
-                } catch {
-                    activeVariant = null;
-                }
-            }
-
-            const isAtmosPlaying =
-                this.currentStreamInfo?.codec === 'eac3-joc' ||
-                this.currentStreamInfo?.codec === 'ac4' ||
-                this.currentStreamInfo?.codec === 'ac-4' ||
-                this.currentStreamInfo?.quality?.startsWith('DOLBY_ATMOS') ||
-                (activeVariant?.audioCodec &&
-                    (activeVariant.audioCodec.toLowerCase().includes('ec-3') ||
-                        activeVariant.audioCodec.toLowerCase().includes('ac-3') ||
-                        activeVariant.audioCodec.toLowerCase().includes('joc')));
-
-            if (isAtmosPlaying) {
-                if (binauralDspSettings.getAutoEnableForSpatial() && !binauralDspSettings.isEnabled()) {
-                    void audioContextManager.toggleBinaural(true);
-                    const toggle = document.getElementById('binaural-dsp-toggle');
-                    if (toggle) toggle.checked = true;
-                    const container = document.getElementById('binaural-dsp-container');
-                    if (container) container.style.display = 'block';
-                }
-                const atmosChannelCount =
-                    activeVariant && Number.isFinite(activeVariant.channelsCount) && activeVariant.channelsCount > 0
-                        ? activeVariant.channelsCount
-                        : 6;
-                void audioContextManager.notifyBinauralChannelCount(atmosChannelCount);
-
-                badgeEl.className = 'quality-badge quality-atmos shaka-quality-badge';
-                badgeEl.innerHTML = SVG_ATMOS(20);
-                badgeEl.style.display = 'inline-flex';
-                return;
-            }
-
-            void audioContextManager.notifyBinauralChannelCount(2);
-
-            const badgeText = formatQualityBadgeText(this.currentStreamInfo, activeVariant, this.quality);
-            if (badgeText) {
-                badgeEl.textContent = badgeText;
-                badgeEl.className = 'quality-badge quality-hires shaka-quality-badge';
-                badgeEl.style.display = 'inline-flex';
-            } else {
-                badgeEl.style.display = 'none';
-            }
-        } catch (e) {
-            console.error('Failed to update adaptive quality badge', e);
-        }
-    }
-
-    evaluateCrossCodecAbr() {
-        if (!this.shakaInitialized || !this.shakaPlayer || this.shakaPlayer.isBuffering() || this.activeElement.paused)
-            return;
-
-        try {
-            const stats = this.shakaPlayer.getStats();
-            const estimatedBandwidth = stats.estimatedBandwidth;
-            if (!estimatedBandwidth) return;
-
-            const variants = this.shakaPlayer.getVariantTracks();
-            if (variants.length < 2) return;
-
-            const activeVariant = variants.find((v) => v.active);
-            if (!activeVariant) return;
-
-            // Sort variants by bandwidth descending
-            const sortedVariants = [...variants].sort((a, b) => b.bandwidth - a.bandwidth);
-            const safeUpBandwidth = estimatedBandwidth * 0.85;
-
-            let bestVariant = sortedVariants[0];
-            for (const variant of sortedVariants) {
-                if (variant.bandwidth <= safeUpBandwidth) {
-                    bestVariant = variant;
-                    break;
-                }
-            }
-
-            if (sortedVariants[sortedVariants.length - 1].bandwidth > safeUpBandwidth) {
-                bestVariant = sortedVariants[sortedVariants.length - 1];
-            }
-
-            if (bestVariant.audioCodec !== activeVariant.audioCodec && bestVariant.id !== activeVariant.id) {
-                // To safely cross AdaptationSet boundaries in Shaka, explicitly select the track
-                this.shakaPlayer.configure({ preferredAudioCodecs: [bestVariant.audioCodec] });
-                this.shakaPlayer.selectVariantTrack(bestVariant, false, 0); // false = don't clear buffer, smooth transition
-                // Re-enable ABR so it can dynamically downgrade within that new codec family if needed
-                this.shakaPlayer.configure({ abr: { enabled: true } });
-            }
-        } catch {
-            // fail silently on abr checks
-        }
-    }
-
-    forceQuality(quality) {
-        if (!this.shakaInitialized || !this.shakaPlayer) return;
-
-        try {
-            if (quality === 'auto') {
-                this.shakaPlayer.configure({
-                    abr: { enabled: true },
-                    preferredAudioCodecs: [],
-                });
-                return;
-            }
-
-            const variants = this.shakaPlayer.getVariantTracks();
-            if (variants.length === 0) return;
-
-            let bestVariant = variants[0];
-
-            if (quality === 'LOW' || quality === 'HIGH') {
-                const targetBandwidth = quality === 'LOW' ? 96000 : 320000;
-                const aacVariants = variants.filter((v) => v.audioCodec && v.audioCodec.toLowerCase().includes('mp4a'));
-                const searchVariants = aacVariants.length > 0 ? aacVariants : variants;
-
-                let minDiff = Infinity;
-                for (const variant of searchVariants) {
-                    const bw = variant.audioBandwidth || variant.bandwidth;
-                    const diff = Math.abs(bw - targetBandwidth);
-                    if (diff < minDiff) {
-                        minDiff = diff;
-                        bestVariant = variant;
-                    }
-                }
-            } else if (quality === 'LOSSLESS' || quality === 'HI_RES_LOSSLESS') {
-                const flacVariants = variants.filter(
-                    (v) => v.audioCodec && v.audioCodec.toLowerCase().includes('flac')
-                );
-
-                if (flacVariants.length > 0) {
-                    if (quality === 'HI_RES_LOSSLESS') {
-                        // Find highest quality FLAC
-                        bestVariant = flacVariants.reduce((prev, current) => {
-                            const prevBw = prev.audioBandwidth || prev.bandwidth || 0;
-                            const currBw = current.audioBandwidth || current.bandwidth || 0;
-                            return currBw > prevBw ? current : prev;
-                        }, flacVariants[0]);
-                    } else {
-                        // Find standard lossless (lowest bandwidth FLAC, usually 16-bit 44.1kHz)
-                        bestVariant = flacVariants.reduce((prev, current) => {
-                            const prevBw = prev.audioBandwidth || prev.bandwidth || 0;
-                            const currBw = current.audioBandwidth || current.bandwidth || 0;
-                            return currBw < prevBw ? current : prev;
-                        }, flacVariants[0]);
-                    }
-                } else {
-                    // Fallback to highest overall
-                    bestVariant = variants.reduce((prev, current) => {
-                        const prevBw = prev.audioBandwidth || prev.bandwidth || 0;
-                        const currBw = current.audioBandwidth || current.bandwidth || 0;
-                        return currBw > prevBw ? current : prev;
-                    }, variants[0]);
-                }
-            }
-
-            this.shakaPlayer.configure({ abr: { enabled: false } });
-
-            if (bestVariant.audioCodec) {
-                this.shakaPlayer.configure({ preferredAudioCodecs: [bestVariant.audioCodec] });
-            }
-            this.shakaPlayer.selectVariantTrack(bestVariant, false, 0); // false = don't clear buffer, smooth transition
-        } catch (e) {
-            console.error('Failed to force quality', e);
-        }
+    // Reads the real format of the stream being played, updates the badge, and
+    // tells the backend's source picker how its choice played.
+    refreshServedQuality(track, streamInfo) {
+        if (!streamInfo || track.isLocal) return;
+        this.updateNowPlayingTitle(track);
+        if (streamInfo.playbackType !== 'direct' && streamInfo.playbackType) return;
+        const probed = probeStream(streamInfo.url, streamInfo.sourceUrl || streamInfo.url).then((probe) => {
+            if (!probe || this.currentStreamInfo !== streamInfo) return probe;
+            Object.assign(streamInfo, probe, {
+                bitrateKbps: probe.bitrateKbps || (probe.lossless ? null : streamInfo.bitrateKbps),
+            });
+            if (track.playbackQualityInfo) Object.assign(track.playbackQualityInfo, probe);
+            this.updateNowPlayingTitle(track);
+            return probe;
+        });
+        const el = this.activeElement;
+        if (!el || !streamInfo.pickId || streamInfo.reported) return;
+        const startedAt = performance.now();
+        const onPlaying = () => {
+            el.removeEventListener('playing', onPlaying);
+            if (this.currentStreamInfo !== streamInfo) return;
+            const ms = Math.round(performance.now() - startedAt);
+            void probed.then((probe) =>
+                reportPlayback(streamInfo, true, { ms, lossless: probe ? probe.lossless : undefined })
+            );
+        };
+        el.addEventListener('playing', onPlaying);
     }
 
     updateMediaSession(track) {
@@ -3207,37 +2778,59 @@ export class Player {
 
     // Sleep Timer Methods
     setSleepTimer(minutes) {
-        this.clearSleepTimer(); // Clear any existing timer
-
-        this.sleepTimerEndTime = Date.now() + minutes * 60 * 1000;
-
-        this.sleepTimer = setTimeout(
-            () => {
-                this.activeElement.pause();
-                this.clearSleepTimer();
-                this.updateSleepTimerUI();
-            },
-            minutes * 60 * 1000
-        );
-
-        // Update UI every second
-        this.sleepTimerInterval = setInterval(() => {
+        this.clearSleepTimer();
+        if (minutes === 'track') {
+            this.sleepAtTrackEnd = true;
+            this.sleepTimer = 'track';
             this.updateSleepTimerUI();
-        }, 1000);
+            return;
+        }
+        this.sleepTimerEndTime = Date.now() + minutes * 60 * 1000;
+        this.sleepTimer = 'countdown';
+        this.sleepTimerInterval = setInterval(() => this._tickSleepTimer(), 250);
+        this._tickSleepTimer();
+    }
 
+    extendSleepTimer(minutes) {
+        if (this.sleepTimer !== 'countdown') return this.setSleepTimer(minutes);
+        this.sleepTimerEndTime += minutes * 60 * 1000;
+        this._tickSleepTimer();
+    }
+
+    _tickSleepTimer() {
+        const SLEEP_FADE_MS = 20000;
+        const left = this.sleepTimerEndTime - Date.now();
+        if (left <= 0) {
+            this.activeElement.pause();
+            this.clearSleepTimer();
+            return;
+        }
+        const fade = left < SLEEP_FADE_MS ? left / SLEEP_FADE_MS : 1;
+        if (fade !== (this._sleepFade ?? 1)) {
+            this._sleepFade = fade;
+            this.applyReplayGain();
+        }
         this.updateSleepTimerUI();
     }
 
+    consumeSleepAtTrackEnd() {
+        if (!this.sleepAtTrackEnd) return false;
+        this.clearSleepTimer();
+        return true;
+    }
+
     clearSleepTimer() {
-        if (this.sleepTimer) {
-            clearTimeout(this.sleepTimer);
-            this.sleepTimer = null;
-        }
         if (this.sleepTimerInterval) {
             clearInterval(this.sleepTimerInterval);
             this.sleepTimerInterval = null;
         }
+        this.sleepTimer = null;
         this.sleepTimerEndTime = null;
+        this.sleepAtTrackEnd = false;
+        if (this._sleepFade !== undefined && this._sleepFade !== 1) {
+            this._sleepFade = 1;
+            this.applyReplayGain();
+        }
         this.updateSleepTimerUI();
     }
 
@@ -3252,35 +2845,35 @@ export class Player {
     }
 
     updateSleepTimerUI() {
-        const timerBtn = document.getElementById('sleep-timer-btn');
-        const timerBtnDesktop = document.getElementById('sleep-timer-btn-desktop');
-
-        const updateBtn = (btn) => {
-            if (!btn) return;
-            if (this.isSleepTimerActive()) {
-                const remaining = this.getSleepTimerRemaining();
-                if (remaining > 0) {
-                    const minutes = Math.floor(remaining / 60);
-                    const seconds = remaining % 60;
-                    btn.innerHTML = `<span style="font-size: 12px; font-weight: bold;">${minutes}:${seconds.toString().padStart(2, '0')}</span>`;
-                    btn.title = `Sleep Timer: ${minutes}:${seconds.toString().padStart(2, '0')} remaining`;
-                    btn.classList.add('active');
-                    btn.style.color = 'var(--primary)';
-                } else {
-                    btn.innerHTML = SVG_CLOCK(20);
-                    btn.title = 'Sleep Timer';
-                    btn.classList.remove('active');
-                    btn.style.color = '';
-                }
-            } else {
-                btn.innerHTML = SVG_CLOCK(20);
-                btn.title = 'Sleep Timer';
-                btn.classList.remove('active');
-                btn.style.color = '';
+        const remaining = this.getSleepTimerRemaining();
+        let label = '';
+        let title = 'Sleep Timer';
+        if (this.sleepTimer === 'track') {
+            label = 'END';
+            title = 'Sleep Timer: stops after this track';
+        } else if (remaining > 0) {
+            const h = Math.floor(remaining / 3600);
+            const m = Math.floor((remaining % 3600) / 60);
+            const sec = remaining % 60;
+            label = h ? `${h}:${String(m).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
+            title = `Sleep Timer: ${label} remaining`;
+        }
+        for (const btn of [
+            document.getElementById('sleep-timer-btn'),
+            document.getElementById('sleep-timer-btn-desktop'),
+        ]) {
+            if (!btn) continue;
+            btn.title = title;
+            btn.classList.toggle('active', !!label);
+            btn.style.color = '';
+            if (!label) {
+                if (btn.dataset.sleepLabel !== '') btn.innerHTML = SVG_CLOCK(20);
+                btn.dataset.sleepLabel = '';
+            } else if (btn.dataset.sleepLabel !== label) {
+                btn.innerHTML = `<span class="sleep-timer-label">${label}</span>`;
+                btn.dataset.sleepLabel = label;
             }
-        };
-
-        updateBtn(timerBtn);
-        updateBtn(timerBtnDesktop);
+        }
+        document.dispatchEvent(new CustomEvent('sleeptimer:tick', { detail: { label, remaining } }));
     }
 }

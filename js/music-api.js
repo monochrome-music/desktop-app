@@ -2,20 +2,15 @@
 
 import { LosslessAPI } from './api.js';
 import { PodcastsAPI } from './podcasts-api.js';
-import { musicProviderSettings } from './storage.js';
-import {
-    AppleMusicSearchAPI,
-    clearStoredVideoCovers,
-    normalizeAppleArtist,
-    normalizeAppleSearchResults,
-} from './apple-music-api.js';
-import { TracksStreamerAPI, tracksStreamerAPI, normalizeTracksSearchResults } from './tracks-api.js';
-import { getCommunityPlaylist } from './community-playlists.js';
+import { musicProviderSettings, contentBlockingSettings } from './storage.js';
+import { pickStream, resolveCatalogId } from './source-picker.js';
+import { TRACKS_API_BASE_URL, tracksStreamerAPI, extractTracksSuggestions } from './tracks-api.js';
+import { DeezerRecommendations } from './deezer-recs.js';
 
 /**
  * MusicAPI - Singleton class that provides a unified interface for accessing music streaming services.
  *
- * Supports multiple providers (primarily Tidal) and includes functionality for searching,
+ * Supports the catalog provider and includes functionality for searching,
  * retrieving metadata, streaming, and managing playlists, artists, albums, tracks, and podcasts.
  *
  * @class MusicAPI
@@ -38,10 +33,9 @@ import { getCommunityPlaylist } from './community-playlists.js';
  * // Get stream URL
  * const streamUrl = await api.getStreamUrl('track-id', 'HIGH');
  *
- * @property {LosslessAPI} tidalAPI - The Tidal API instance
+ * @property {LosslessAPI} catalogAPI - The catalog API instance
  * @property {PodcastsAPI} podcastsAPI - The Podcasts API instance
  * @property {Object} _settings - Configuration settings
- * @property {Map} videoArtworkCache - Cache for video artwork data
  *
  * @throws {Error} Throws if instance is accessed before initialization
  * @throws {Error} Throws if initialize is called more than once
@@ -60,21 +54,11 @@ export class MusicAPI {
 
     /** @private */
     constructor(settings) {
-        this.tidalAPI = new LosslessAPI(settings);
-        this.appleMusicSearchAPI = new AppleMusicSearchAPI();
+        this.catalogAPI = new LosslessAPI(settings);
         this.tracksStreamerAPI = tracksStreamerAPI;
+        this.deezerRecs = new DeezerRecommendations(this);
         this.podcastsAPI = new PodcastsAPI();
         this._settings = settings;
-        this.videoArtworkCache = new Map();
-        this.videoArtworkRequests = new Map();
-        this.appleTrackCache = new Map();
-        this.appleArtistCache = new Map();
-        this.appleAlbumCache = new Map();
-        this.applePlaylistCache = new Map();
-        this.appleEntityRequests = new Map();
-        this.appleArtistIds = new Set();
-        this.appleAlbumIds = new Set();
-        this.applePlaylistIds = new Set();
         this.tracksTrackCache = new Map();
         this.tracksArtistCache = new Map();
         this.tracksAlbumCache = new Map();
@@ -100,7 +84,7 @@ export class MusicAPI {
 
     // Get the appropriate API based on provider
     getAPI() {
-        return this.tidalAPI;
+        return this.catalogAPI;
     }
 
     async canPlayLegacyStream(trackInfo) {
@@ -117,6 +101,13 @@ export class MusicAPI {
                     tracksResults.albums?.items?.length ||
                     tracksResults.artists?.items?.length)
             ) {
+                await Promise.all([
+                    this.enrichTracksWithReleaseInfo(
+                        this.applyReleaseInfoFromAlbums(tracksResults.tracks?.items, tracksResults.albums?.items),
+                        options
+                    ),
+                    this.enrichAlbumsWithReleaseInfo(tracksResults.albums?.items, options),
+                ]);
                 return this.cacheTracksResults(tracksResults);
             }
         } catch (error) {
@@ -125,16 +116,8 @@ export class MusicAPI {
         }
 
         const api = this.getAPI();
-        let appleResults;
-        try {
-            appleResults = await this.appleMusicSearchAPI.search(query, options);
-        } catch (error) {
-            if (error.name === 'AbortError') throw error;
-            if (import.meta.env.DEV) console.warn('[search] Apple Music unavailable, using current search', error);
-            if (typeof api.search === 'function') return api.search(query, options);
-            return this.searchWithCurrentProvider(query, options);
-        }
-        return this.cacheAppleResults(normalizeAppleSearchResults(appleResults));
+        if (typeof api.search === 'function') return api.search(query, options);
+        return this.searchWithCurrentProvider(query, options);
     }
 
     async searchWithCurrentProvider(query, options = {}) {
@@ -160,6 +143,9 @@ export class MusicAPI {
         try {
             const result = await this.tracksStreamerAPI.searchTracks(query, options);
             if (result?.items && result.items.length > 0) {
+                // Matchers (recommendations) pick one result and run it through
+                // filterUserContent later; don't fetch every result's release.
+                if (!options.skipReleaseInfo) await this.enrichTracksWithReleaseInfo(result.items, options);
                 this.cacheTracks(result.items);
                 return result;
             }
@@ -194,6 +180,7 @@ export class MusicAPI {
         try {
             const result = await this.tracksStreamerAPI.searchAlbums(query, options);
             if (result?.items && result.items.length > 0) {
+                if (!options.skipReleaseInfo) await this.enrichAlbumsWithReleaseInfo(result.items, options);
                 for (const album of result.items) {
                     if (album.tracksReleaseId) this.tracksAlbumIds.add(String(album.tracksReleaseId));
                 }
@@ -209,45 +196,31 @@ export class MusicAPI {
 
     async searchPlaylists(query, options = {}) {
         return this.searchSection('playlists', 'playlists', query, options, () =>
-            this.tidalAPI.searchPlaylists(query, options)
+            this.catalogAPI.searchPlaylists(query, options)
         );
     }
 
     async searchVideos(query, options = {}) {
         return this.searchSection('videos', 'music-videos', query, options, () =>
-            this.tidalAPI.searchVideos(query, options)
+            this.catalogAPI.searchVideos(query, options)
         );
     }
 
     async searchSuggestions(query, options = {}) {
         try {
-            const suggestions = await this.tracksStreamerAPI.suggestions(query, options);
+            const results = await this.searchTracks(query, { ...options, limit: options.limit || 8 });
+            const items = contentBlockingSettings.filterTracks(results?.items || []);
+            const suggestions = extractTracksSuggestions(items, query);
             if (suggestions && suggestions.length > 0) return suggestions;
         } catch (error) {
             if (error.name === 'AbortError') throw error;
             if (import.meta.env.DEV) console.warn('[searchSuggestions] Tracks Streamer unavailable', error);
         }
-        try {
-            return await this.appleMusicSearchAPI.suggestions(query, options);
-        } catch (error) {
-            if (error.name === 'AbortError') throw error;
-            if (import.meta.env.DEV) console.warn('[search] Apple Music suggestions unavailable', error);
-            return [];
-        }
+        return [];
     }
 
-    async searchSection(section, appleType, query, options, currentSearch) {
-        let appleResults;
-        try {
-            appleResults = await this.appleMusicSearchAPI.search(query, { ...options, types: [appleType] });
-        } catch (error) {
-            if (error.name === 'AbortError') throw error;
-            if (import.meta.env.DEV) console.warn(`[search] Apple Music ${section} search unavailable`, error);
-            return currentSearch();
-        }
-
-        const results = this.cacheAppleResults(normalizeAppleSearchResults(appleResults));
-        return results[section];
+    async searchSection(_section, _type, _query, _options, currentSearch) {
+        return currentSearch();
     }
 
     async searchPodcasts(query, options = {}) {
@@ -274,19 +247,17 @@ export class MusicAPI {
         }
         const tracksTrack = this.getCachedTracksTrack(id);
         if (tracksTrack) return { track: tracksTrack, info: tracksTrack, originalTrackUrl: tracksTrack?.url || null };
-        if (this.isAppleId(id, 'track') || this.isAppleId(id, 'video') || this.isAppleId(id)) {
+        if (/^\d{17,20}$/.test(String(id))) {
             const track = await this.getTrackMetadata(id);
-            return { track, info: track, originalTrackUrl: null };
+            return { track, info: track, originalTrackUrl: track?.url || null };
         }
-        const appleTrack = this.getCachedAppleTrack(id);
-        if (appleTrack) return { track: appleTrack, info: appleTrack, originalTrackUrl: null };
         const api = this.getAPI();
         const cleanId = this.stripProviderPrefix(id);
         return api.getTrack(cleanId, quality);
     }
 
     async getTrackMetadata(id) {
-        if (this.isTracksId(id, 'track') || this.isTracksId(id)) {
+        if (this.isTracksId(id, 'track')) {
             const cached = this.getCachedTracksTrack(id);
             if (cached) return cached;
             const tracksId = this.getTracksId(id, 'track');
@@ -307,15 +278,14 @@ export class MusicAPI {
         }
         const tracksTrack = this.getCachedTracksTrack(id);
         if (tracksTrack) return tracksTrack;
-        if (this.isAppleId(id, 'track') || this.isAppleId(id, 'video') || this.isAppleId(id)) {
-            const cached = this.getCachedAppleTrack(id);
-            if (cached) return cached;
-            const appleTrack = await this.appleMusicSearchAPI.track(id);
-            this.cacheAppleTracks([appleTrack]);
-            return appleTrack;
+        if (/^\d{17,20}$/.test(String(id))) {
+            // Direct link to a track that has not been seen in search yet.
+            const fromStream = await this.tracksStreamerAPI.getTrackInfoFromStream(id).catch(() => null);
+            if (fromStream) {
+                this.cacheTracks([fromStream]);
+                return fromStream;
+            }
         }
-        const appleTrack = this.getCachedAppleTrack(id);
-        if (appleTrack) return appleTrack;
         const api = this.getAPI();
         const cleanId = this.stripProviderPrefix(id);
         return api.getTrackMetadata(cleanId);
@@ -339,23 +309,6 @@ export class MusicAPI {
             this.tracksEntityRequests.set(requestKey, request);
             return request;
         }
-        if (this.isAppleId(id, 'album', provider) || this.appleAlbumIds.has(String(id))) {
-            const appleId = this.getAppleId(id, 'album');
-            if (this.appleAlbumCache.has(String(appleId))) return this.appleAlbumCache.get(String(appleId));
-            const requestKey = `album:${appleId}`;
-            if (this.appleEntityRequests.has(requestKey)) return this.appleEntityRequests.get(requestKey);
-            const request = this.appleMusicSearchAPI
-                .album(appleId)
-                .then((result) => {
-                    this.appleAlbumIds.add(String(appleId));
-                    this.appleAlbumCache.set(String(appleId), result);
-                    this.cacheAppleTracks(result.tracks);
-                    return result;
-                })
-                .finally(() => this.appleEntityRequests.delete(requestKey));
-            this.appleEntityRequests.set(requestKey, request);
-            return request;
-        }
         const api = this.getAPI();
         const cleanId = this.stripProviderPrefix(id);
         return api.getAlbum(cleanId);
@@ -370,8 +323,9 @@ export class MusicAPI {
             if (this.tracksEntityRequests.has(requestKey)) return this.tracksEntityRequests.get(requestKey);
             const request = this.tracksStreamerAPI
                 .getArtist(tracksId)
-                .then((artist) => {
+                .then(async (artist) => {
                     this.tracksArtistIds.add(String(tracksId));
+                    await this.enrichTracksWithReleaseInfo(artist.tracks);
                     this.tracksArtistCache.set(String(tracksId), artist);
                     if (artist.tracks) this.cacheTracks(artist.tracks);
                     for (const album of [...(artist.albums || []), ...(artist.eps || [])]) {
@@ -383,27 +337,6 @@ export class MusicAPI {
             this.tracksEntityRequests.set(requestKey, request);
             return request;
         }
-        if (this.isAppleId(id, 'artist', provider) || this.appleArtistIds.has(String(id))) {
-            const appleId = this.getAppleId(id, 'artist');
-            const cached = this.appleArtistCache.get(String(appleId));
-            if (cached) return cached;
-            const requestKey = `artist:${appleId}`;
-            if (this.appleEntityRequests.has(requestKey)) return this.appleEntityRequests.get(requestKey);
-            const request = this.appleMusicSearchAPI
-                .artist(appleId)
-                .then((artist) => {
-                    this.appleArtistIds.add(String(appleId));
-                    this.appleArtistCache.set(String(appleId), artist);
-                    this.cacheAppleTracks([...artist.tracks, ...artist.videos]);
-                    for (const album of [...artist.albums, ...artist.eps]) {
-                        this.appleAlbumIds.add(String(album.appleMusicId));
-                    }
-                    return artist;
-                })
-                .finally(() => this.appleEntityRequests.delete(requestKey));
-            this.appleEntityRequests.set(requestKey, request);
-            return request;
-        }
         const api = this.getAPI();
         const cleanId = this.stripProviderPrefix(id);
         return api.getArtist(cleanId);
@@ -412,10 +345,6 @@ export class MusicAPI {
     async getArtistBiography(id) {
         if (this.isTracksId(id, 'artist') || this.tracksArtistIds.has(String(id))) {
             const artist = this.tracksArtistCache.get(String(this.getTracksId(id, 'artist')));
-            return artist?.biography || null;
-        }
-        if (this.isAppleId(id, 'artist') || this.appleArtistIds.has(String(id))) {
-            const artist = this.appleArtistCache.get(String(this.getAppleId(id, 'artist')));
             return artist?.biography || null;
         }
         const api = this.getAPI();
@@ -441,42 +370,18 @@ export class MusicAPI {
     }
 
     async getArtistSocials(artistName) {
-        return this.tidalAPI.getArtistSocials(artistName);
+        return this.catalogAPI.getArtistSocials(artistName);
     }
 
-    async getPlaylist(id, provider = null) {
-        if (id?.startsWith('VL')) {
-            return getCommunityPlaylist(id);
-        }
-
-        if (this.isAppleId(id, 'playlist', provider) || this.applePlaylistIds.has(String(id))) {
-            const appleId = this.getAppleId(id, 'playlist');
-            if (this.applePlaylistCache.has(String(appleId))) return this.applePlaylistCache.get(String(appleId));
-            const requestKey = `playlist:${appleId}`;
-            if (this.appleEntityRequests.has(requestKey)) return this.appleEntityRequests.get(requestKey);
-            const request = this.appleMusicSearchAPI
-                .playlist(appleId)
-                .then((result) => {
-                    this.applePlaylistIds.add(String(appleId));
-                    this.applePlaylistCache.set(String(appleId), result);
-                    this.cacheAppleTracks(result.tracks);
-                    return result;
-                })
-                .finally(() => this.appleEntityRequests.delete(requestKey));
-            this.appleEntityRequests.set(requestKey, request);
-            return request;
-        }
-
-        return this.tidalAPI.getPlaylist(id);
+    async getPlaylist(id, _provider = null) {
+        return this.catalogAPI.getPlaylist(id);
     }
 
     async getMix(id) {
-        // Mixes are always Tidal for now
-        return this.tidalAPI.getMix(id);
+        return this.catalogAPI.getMix(id);
     }
 
     async getTrackRecommendations(id) {
-        if (this.getCachedAppleTrack(id)) return [];
         const api = this.getAPI();
         const cleanId = this.stripProviderPrefix(id);
         if (typeof api.getTrackRecommendations === 'function') {
@@ -487,22 +392,47 @@ export class MusicAPI {
 
     // Stream methods
     async getStreamUrl(id, quality, options = {}) {
-        let track = options?.track || this.getCachedTracksTrack(id) || this.getCachedAppleTrack(id);
+        let track = options?.track || this.getCachedTracksTrack(id);
 
-        if (!track && (this.isTracksId(id) || this.isAppleId(id) || /^\d{17,20}$/.test(String(id)))) {
+        if (!track && (this.isTracksId(id) || /^\d{17,20}$/.test(String(id)))) {
             track = await this.getTrackMetadata(id).catch(() => null);
         }
 
-        const stream = await this.tracksStreamerAPI.resolveTrackStream(id, quality, {
-            ...options,
-            track,
-        });
-        if (stream?.url) {
-            return stream;
+        const isTracksCatalogTrack = track && (track.provider === 'tracks' || track.tracksTrackId || track.recordingId);
+        if (
+            isTracksCatalogTrack &&
+            !track.label &&
+            !track.copyright &&
+            !track.album?.label &&
+            !track.album?.copyright
+        ) {
+            await this.enrichTracksWithReleaseInfo([track], options);
         }
 
-        const cleanId = this.getTracksId(id);
-        return this.tracksStreamerAPI.getStreamUrl(cleanId, quality, { track });
+        if (track && contentBlockingSettings.shouldHideTrack(track)) {
+            const error = new Error('This content is unavailable.');
+            error.code = 'CONTENT_BLOCKED';
+            throw error;
+        }
+
+        // The backend picks the source; `options.exclude` lists sources that already failed here.
+        const cid = await resolveCatalogId(id, track, this.tracksStreamerAPI, quality);
+        if (!cid) throw new Error(`Could not resolve stream URL for track ID: ${id}`);
+        const exclude = options?.exclude || [];
+        try {
+            const picked = await pickStream(cid, quality, { track, exclude });
+            if (picked) return picked;
+        } catch (error) {
+            // Picker unreachable: play from the default source directly rather than not at all.
+            console.warn('[source-picker] unavailable, using default source:', error);
+            if (!exclude.length && /^\d{17,20}$/.test(cid)) {
+                const direct = this.tracksStreamerAPI.getStreamUrl(cid, quality, { track });
+                if (direct?.url) return { ...direct, provider: 'default', source: 'default' };
+            }
+        }
+        const error = new Error(`No source has track ID: ${id}`);
+        error.code = 'NO_SOURCE';
+        throw error;
     }
 
     usesSingleUsePlaybackUrls() {
@@ -516,19 +446,19 @@ export class MusicAPI {
     // Cover/artwork methods
     getCoverUrl(id, size = '320') {
         if (!id) {
-            return 'images/monochrome_logo.svg';
+            return '/images/monochrome_logo.svg';
         }
         if (typeof id === 'string' && /^(?:https?:|blob:|data:|assets\/)/.test(id)) {
             return id;
         }
-        return this.tidalAPI.getCoverUrl(this.stripProviderPrefix(id), size);
+        return this.catalogAPI.getCoverUrl(this.stripProviderPrefix(id), size);
     }
 
     getCoverSrcset(id) {
         if (typeof id === 'string' && id.startsWith('blob:')) {
             return '';
         }
-        return this.tidalAPI.getCoverSrcset(this.stripProviderPrefix(id));
+        return this.catalogAPI.getCoverSrcset(this.stripProviderPrefix(id));
     }
 
     getVideoCoverUrl(imageId, size = '1280') {
@@ -538,105 +468,26 @@ export class MusicAPI {
         if (typeof imageId === 'string' && imageId.startsWith('blob:')) {
             return imageId;
         }
-        return this.tidalAPI.getVideoCoverUrl(this.stripProviderPrefix(imageId), size);
-    }
-
-    async getVideoArtwork(title, artist) {
-        const cacheKey = `${title}-${artist}`.toLowerCase();
-        if (this.videoArtworkCache.has(cacheKey)) {
-            const cached = this.videoArtworkCache.get(cacheKey);
-            if (cached) return cached;
-            this.videoArtworkCache.delete(cacheKey);
-        }
-        if (this.videoArtworkRequests.has(cacheKey)) return this.videoArtworkRequests.get(cacheKey);
-
-        const request = (async () => {
-            try {
-                const cover = await this.appleMusicSearchAPI.videoCover(title, artist);
-                const result = cover
-                    ? { videoUrl: null, hlsUrl: cover.hlsUrl, previewFrameUrl: cover.previewFrameUrl }
-                    : null;
-                if (result) this.videoArtworkCache.set(cacheKey, result);
-                return result;
-            } catch (error) {
-                if (error.name === 'AbortError') throw error;
-                if (import.meta.env.DEV) console.warn('Failed to fetch Apple Music video artwork:', error);
-                return null;
-            } finally {
-                this.videoArtworkRequests.delete(cacheKey);
-            }
-        })();
-        this.videoArtworkRequests.set(cacheKey, request);
-        return request;
+        return this.catalogAPI.getVideoCoverUrl(this.stripProviderPrefix(imageId), size);
     }
 
     getArtistPictureUrl(id, size = '320') {
         if (!id) {
-            return 'images/monochrome_logo.svg';
+            return '/images/monochrome_logo.svg';
         }
         if (typeof id === 'string' && /^(?:https?:|blob:|data:|assets\/)/.test(id)) return id;
-        return this.tidalAPI.getArtistPictureUrl(this.stripProviderPrefix(id), size);
+        return this.catalogAPI.getArtistPictureUrl(this.stripProviderPrefix(id), size);
     }
 
     getArtistPictureSrcset(id) {
-        return this.tidalAPI.getArtistPictureSrcset(this.stripProviderPrefix(id));
-    }
-
-    async getArtistBanner(artistName) {
-        const cacheKey = `banner-${artistName}`.toLowerCase();
-        if (this.videoArtworkCache.has(cacheKey)) {
-            return this.videoArtworkCache.get(cacheKey);
-        }
-
-        try {
-            const url = `https://artwork-boidu-dev.samidy.workers.dev/artist?a=${encodeURIComponent(artistName)}`;
-            const response = await fetch(url);
-            if (!response.ok) return null;
-            const data = await response.json();
-
-            let hlsUrl = null;
-            if (data.animated) {
-                if (typeof data.animated === 'string') {
-                    hlsUrl = data.animated;
-                } else if (typeof data.animated === 'object') {
-                    hlsUrl = data.animated.hls || data.animated.url || data.animated.hlsUrl || data.animated.videoUrl;
-
-                    if (!hlsUrl) {
-                        for (const key in data.animated) {
-                            if (typeof data.animated[key] === 'string' && data.animated[key].includes('.m3u8')) {
-                                hlsUrl = data.animated[key];
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-
-            const result = {
-                hlsUrl: hlsUrl,
-            };
-            this.videoArtworkCache.set(cacheKey, result);
-            return result;
-        } catch (error) {
-            console.warn('Failed to fetch artist banner:', error);
-            return null;
-        }
+        return this.catalogAPI.getArtistPictureSrcset(this.stripProviderPrefix(id));
     }
 
     extractStreamUrlFromManifest(manifest) {
-        return this.tidalAPI.extractStreamUrlFromManifest(manifest);
+        return this.catalogAPI.extractStreamUrlFromManifest(manifest);
     }
 
     // Helper methods
-    getProviderFromId(id) {
-        if (typeof id === 'string') {
-            if (id.startsWith('tracks:') || id.startsWith('mono:')) return 'tracks';
-            if (id.startsWith('t:')) return 'tidal';
-            if (id.startsWith('apple:')) return 'apple';
-        }
-        return null;
-    }
-
     stripProviderPrefix(id) {
         if (typeof id === 'string') {
             if (id.startsWith('q:') || id.startsWith('t:')) {
@@ -652,12 +503,11 @@ export class MusicAPI {
         if (id.startsWith(type ? `tracks:${type}:` : 'tracks:')) return true;
         if (id.startsWith('mono:')) return true;
         if (/^\d{17,20}$/.test(id)) {
-            if (type === 'album' && this.tracksAlbumIds.has(id)) return true;
-            if (type === 'artist' && this.tracksArtistIds.has(id)) return true;
-            if (type === 'track' && this.tracksTrackCache.has(id)) return true;
-            if (!type) {
-                return this.tracksTrackCache.has(id) || this.tracksAlbumIds.has(id) || this.tracksArtistIds.has(id);
-            }
+            // The catalog is the only provider now, so snowflake album/artist
+            // IDs resolve directly. Track metadata has no catalog endpoint, so
+            // only treat cached track IDs as resolvable.
+            if (type === 'track') return this.tracksTrackCache.has(id);
+            return true;
         }
         return false;
     }
@@ -702,6 +552,134 @@ export class MusicAPI {
         );
     }
 
+    // Copies label/copyright from release results onto tracks that belong to
+    // them, so combined searches can avoid re-fetching the same release.
+    applyReleaseInfoFromAlbums(tracks, albums) {
+        if (!Array.isArray(tracks) || tracks.length === 0) return tracks;
+        if (!Array.isArray(albums) || albums.length === 0) return tracks;
+
+        const releases = new Map();
+        for (const album of albums) {
+            const releaseId = String(album?.tracksReleaseId || album?.releaseId || album?.id || '');
+            if (!releaseId || (!album.label && !album.copyright)) continue;
+            releases.set(releaseId, album);
+        }
+        if (releases.size === 0) return tracks;
+
+        for (const track of tracks) {
+            const release = releases.get(this.getTrackReleaseId(track));
+            if (!release) continue;
+            track.label = track.label || release.label || '';
+            track.copyright = track.copyright || release.copyright || '';
+            if (!track.copyrights?.length) track.copyrights = release.copyrights || [];
+            track.album = track.album || {};
+            track.album.label = track.album.label || release.label || '';
+            track.album.copyright = track.album.copyright || release.copyright || '';
+            if (!track.album.copyrights?.length) track.album.copyrights = release.copyrights || [];
+        }
+        return tracks;
+    }
+
+    getTrackReleaseId(track) {
+        const id =
+            track?.album?.tracksReleaseId ||
+            track?.album?.releaseId ||
+            track?.album?.id ||
+            track?.tracksReleaseId ||
+            track?.releaseId;
+        return id == null ? '' : String(id);
+    }
+
+    // Tracks returned by search do not include their release's label or
+    // copyright, so resolve those (cached per release) before callers apply
+    // content filters.
+    async enrichTracksWithReleaseInfo(tracks, options = {}) {
+        if (!Array.isArray(tracks) || tracks.length === 0) return tracks;
+
+        const pendingIds = new Set();
+        for (const track of tracks) {
+            // Label alone is not enough: a release can be distributed by a
+            // blocked label while its display label differs.
+            if (!track || track.copyright || track.album?.copyright) continue;
+            const releaseId = this.getTrackReleaseId(track);
+            if (releaseId) pendingIds.add(releaseId);
+        }
+        if (pendingIds.size === 0) return tracks;
+
+        const releaseIds = [...pendingIds];
+        const infos = new Map();
+        const concurrency = Math.max(1, Math.min(options.releaseInfoConcurrency || 4, releaseIds.length));
+        let cursor = 0;
+
+        const worker = async () => {
+            while (cursor < releaseIds.length) {
+                const releaseId = releaseIds[cursor++];
+                try {
+                    const info = await this.tracksStreamerAPI.getReleaseInfo(releaseId, { signal: options.signal });
+                    if (info) infos.set(releaseId, info);
+                } catch (error) {
+                    if (error.name === 'AbortError') throw error;
+                }
+            }
+        };
+
+        await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+        for (const track of tracks) {
+            const info = infos.get(this.getTrackReleaseId(track));
+            if (!info) continue;
+            track.label = track.label || info.label || '';
+            track.copyright = track.copyright || info.copyright || '';
+            if (!track.copyrights?.length) track.copyrights = info.copyrights || [];
+            track.album = track.album || {};
+            track.album.label = track.album.label || info.label || '';
+            track.album.copyright = track.album.copyright || info.copyright || '';
+            if (!track.album.copyrights?.length) track.album.copyrights = info.copyrights || [];
+        }
+        return tracks;
+    }
+
+    async enrichAlbumsWithReleaseInfo(albums, options = {}) {
+        if (!Array.isArray(albums) || albums.length === 0) return albums;
+
+        const pendingIds = new Set();
+        for (const album of albums) {
+            if (!album || album.copyright) continue;
+            const releaseId = album.tracksReleaseId || album.releaseId || album.id;
+            if (releaseId) pendingIds.add(String(releaseId));
+        }
+        if (pendingIds.size === 0) return albums;
+
+        const releaseIds = [...pendingIds];
+        const infos = new Map();
+        const concurrency = Math.max(1, Math.min(options.releaseInfoConcurrency || 4, releaseIds.length));
+        let cursor = 0;
+
+        const worker = async () => {
+            while (cursor < releaseIds.length) {
+                const releaseId = releaseIds[cursor++];
+                try {
+                    const info = await this.tracksStreamerAPI.getReleaseInfo(releaseId, { signal: options.signal });
+                    if (info) infos.set(releaseId, info);
+                } catch (error) {
+                    if (error.name === 'AbortError') throw error;
+                }
+            }
+        };
+
+        await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+        for (const album of albums) {
+            const releaseId = String(album.tracksReleaseId || album.releaseId || album.id || '');
+            const info = infos.get(releaseId);
+            if (!info) continue;
+            album.label = album.label || info.label || '';
+            album.copyright = album.copyright || info.copyright || '';
+            if (!album.copyrights?.length) album.copyrights = info.copyrights || [];
+        }
+        return albums;
+    }
+
     cacheTracksResults(results) {
         this.cacheTracks(results.tracks?.items || []);
         for (const album of results.albums?.items || []) {
@@ -719,58 +697,15 @@ export class MusicAPI {
         return results;
     }
 
-    isAppleId(id, type = null, provider = null) {
-        if (provider === 'apple') return true;
-        return typeof id === 'string' && id.startsWith(type ? `apple:${type}:` : 'apple:');
-    }
-
-    getAppleId(id, type = null) {
-        if (typeof id !== 'string') return id;
-        const prefix = type ? `apple:${type}:` : 'apple:';
-        return id.startsWith(prefix) ? id.slice(prefix.length) : id;
-    }
-
-    cacheAppleTracks(tracks = []) {
-        for (const track of tracks) {
-            if (track?.provider !== 'apple') continue;
-            this.appleTrackCache.set(String(track.id), track);
-            if (track.appleMusicId) this.appleTrackCache.set(String(track.appleMusicId), track);
-            if (track.album?.appleMusicId) this.appleAlbumIds.add(String(track.album.appleMusicId));
-            if (track.artist?.appleMusicId) this.appleArtistIds.add(String(track.artist.appleMusicId));
-        }
-        return tracks;
-    }
-
-    getCachedAppleTrack(id) {
-        if (id == null) return null;
-        return this.appleTrackCache.get(String(id)) || this.appleTrackCache.get(String(this.getAppleId(id, 'track')));
-    }
-
-    cacheAppleResults(results) {
-        this.cacheAppleTracks([...(results.tracks?.items || []), ...(results.videos?.items || [])]);
-        for (const album of results.albums?.items || []) this.appleAlbumIds.add(String(album.appleMusicId));
-        for (const artist of results.artists?.items || []) this.appleArtistIds.add(String(artist.appleMusicId));
-        for (const playlist of results.playlists?.items || []) this.applePlaylistIds.add(String(playlist.appleMusicId));
-        return results;
-    }
-
     // Download methods
     async downloadTrack(id, quality, filename, options = {}) {
         const api = this.getAPI();
-        const appleTrack = this.getCachedAppleTrack(id);
-        if (appleTrack) return api.downloadTrack(id, quality, filename, { ...options, track: appleTrack });
         const cleanId = this.stripProviderPrefix(id);
         return api.downloadTrack(cleanId, quality, filename, options);
     }
 
     // Similar/recommendation methods
     async getSimilarArtists(artistId) {
-        if (this.isAppleId(artistId, 'artist') || this.appleArtistIds.has(String(artistId))) {
-            const appleId = this.getAppleId(artistId, 'artist');
-            const cached = this.appleArtistCache.get(String(appleId));
-            if (cached) return cached.similar || [];
-            return (await this.appleMusicSearchAPI.artistView(appleId, 'similar-artists')).map(normalizeAppleArtist);
-        }
         const api = this.getAPI();
         const cleanId = this.stripProviderPrefix(artistId);
         return api.getSimilarArtists(cleanId);
@@ -789,59 +724,40 @@ export class MusicAPI {
                 hasMore: offset + limit < tracks.length,
             };
         }
-        if (this.isAppleId(artistId, 'artist') || this.appleArtistIds.has(String(artistId))) {
-            const artist = await this.getArtist(this.getAppleId(artistId, 'artist'), 'apple');
-            const offset = options.offset || 0;
-            const limit = options.limit || 15;
-            return {
-                tracks: artist.tracks.slice(offset, offset + limit),
-                offset,
-                limit,
-                hasMore: offset + limit < artist.tracks.length,
-            };
-        }
-        return this.tidalAPI.getArtistTopTracks(artistId, options);
+        return this.catalogAPI.getArtistTopTracks(artistId, options);
     }
 
     async getSimilarAlbums(albumId) {
-        if (this.isAppleId(albumId, 'album') || this.appleAlbumIds.has(String(albumId))) {
-            return this.appleMusicSearchAPI.relatedAlbums(this.getAppleId(albumId, 'album'));
+        const cachedRelease = this.tracksStreamerAPI.releaseCache.get(String(this.getTracksId(albumId, 'album')));
+        const release = cachedRelease?.album || cachedRelease;
+        const artistName = release?.artist?.name || release?.artists?.[0]?.name;
+        if (artistName) {
+            try {
+                const albums = await this.deezerRecs.similarAlbumsForArtist(artistName);
+                return albums.filter((a) => String(a.id) !== String(release.id));
+            } catch (error) {
+                console.warn('[getSimilarAlbums] Deezer failed', error);
+            }
         }
         const api = this.getAPI();
         const cleanId = this.stripProviderPrefix(albumId);
         return api.getSimilarAlbums(cleanId);
     }
 
+    async getRecommendedAlbumsForTracks(tracks, limit = 12) {
+        return this.deezerRecs.recommendedAlbums(tracks, limit);
+    }
+
     async getRecommendedTracksForPlaylist(tracks, limit = 20, options = {}) {
-        const appleSeeds = tracks.filter(
-            (track) => track?.provider === 'apple' || this.isAppleId(track?.id) || this.getCachedAppleTrack(track?.id)
-        );
-        const tidalSeeds = tracks.filter((track) => !appleSeeds.includes(track));
-        const canFallbackToTidal = tidalSeeds.length > 0;
-        const [appleTracks, tidalTracks] = await Promise.all([
-            appleSeeds.length
-                ? this.appleMusicSearchAPI
-                      .recommendedTracks(appleSeeds, limit, {
-                          skipCache: options.skipCache || options.refresh,
-                          retryOnRateLimit: !canFallbackToTidal,
-                      })
-                      .catch((error) => {
-                          if (error.status === 429 && canFallbackToTidal) return [];
-                          throw error;
-                      })
-                : [],
-            tidalSeeds.length ? this.tidalAPI.getRecommendedTracksForPlaylist(tidalSeeds, limit, options) : [],
-        ]);
-        this.cacheAppleTracks(appleTracks);
+        const catalogTracks = await this.deezerRecs.recommendedTracks(tracks, limit, options).catch((error) => {
+            console.warn('[recommendations] Deezer failed', error);
+            return [];
+        });
         const excluded = new Set([
             ...tracks.map((track) => String(track.id)),
             ...Array.from(options.knownTrackIds || [], (id) => String(id)),
         ]);
-        const combined = [];
-        for (let index = 0; index < Math.max(appleTracks.length, tidalTracks.length); index += 1) {
-            if (appleTracks[index]) combined.push(appleTracks[index]);
-            if (tidalTracks[index]) combined.push(tidalTracks[index]);
-        }
+        const combined = catalogTracks;
         const seen = new Set();
         return combined
             .filter((track) => {
@@ -855,19 +771,8 @@ export class MusicAPI {
 
     // Cache methods
     async clearCache() {
-        await this.tidalAPI.clearCache();
+        await this.catalogAPI.clearCache();
         this.tracksStreamerAPI.clearCache();
-        this.videoArtworkCache.clear();
-        this.videoArtworkRequests.clear();
-        clearStoredVideoCovers();
-        this.appleTrackCache.clear();
-        this.appleArtistCache.clear();
-        this.appleAlbumCache.clear();
-        this.applePlaylistCache.clear();
-        this.appleEntityRequests.clear();
-        this.appleMusicSearchAPI.suggestionCache.clear();
-        this.appleMusicSearchAPI.viewCache.clear();
-        this.appleMusicSearchAPI.viewRequests.clear();
         this.tracksTrackCache.clear();
         this.tracksArtistCache.clear();
         this.tracksAlbumCache.clear();
@@ -879,7 +784,7 @@ export class MusicAPI {
     }
 
     getCacheStats() {
-        return this.tidalAPI.getCacheStats();
+        return this.catalogAPI.getCacheStats();
     }
 
     // Settings accessor for compatibility

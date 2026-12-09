@@ -12,6 +12,7 @@ import {
     lastFMStorage,
     libreFmSettings,
     listenBrainzSettings,
+    sonosphereSettings,
     waveformSettings,
     silenceRemovalSettings,
     crossfadeSettings,
@@ -19,14 +20,17 @@ import {
     keyboardShortcuts,
 } from './storage.js';
 import { showNotification, downloadTrackWithMetadata, downloadAlbum, downloadPlaylist } from './downloads.js';
+import { removeModal } from './modal.js';
 import { downloadQualitySettings } from './storage.js';
+import { reportPlayback } from './source-picker.js';
+import { clearPlaybackSession, isPlaybackSessionRejected } from './playback-session.js';
 import { updateTabTitle, navigate } from './router.js';
 import { db } from './db.js';
 import { syncManager } from './accounts/pocketbase.js';
 import { waveformGenerator } from './waveform.js';
 import { audioContextManager } from './audio-context.js';
 import { hapticLongPress, hapticMedium, hapticLight } from './haptics.js';
-import { SVG_BIN, SVG_MUTE, SVG_PAUSE, SVG_PLAY, SVG_VOLUME, SVG_CHECKBOX, SVG_CHECKBOX_CHECKED } from './icons.js';
+import { SVG_BIN, SVG_MUTE, SVG_VOLUME, SVG_CHECKBOX, SVG_CHECKBOX_CHECKED } from './icons.js';
 import { partyManager } from './listening-party.js';
 import { MusicAPI } from './music-api.js';
 import { LyricsManager } from './lyrics.js';
@@ -60,7 +64,7 @@ function showDonationPrompt() {
         </div>
     `;
     const dismiss = () => {
-        el.style.animation = 'slide-out 0.3s ease forwards';
+        el.style.animation = 'slide-out 0.2s cubic-bezier(0.23, 1, 0.32, 1) forwards';
         setTimeout(() => el.remove(), 300);
     };
     el.querySelector('[data-action="dismiss"]').onclick = dismiss;
@@ -295,14 +299,12 @@ document.addEventListener('keydown', async (e) => {
 
 async function showMultiSelectPlaylistModal(tracks) {
     const modal = document.createElement('div');
-    modal.className = 'modal-overlay';
-    modal.style.cssText =
-        'position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.8); display: flex; align-items: center; justify-content: center; z-index: 10000;';
+    modal.className = 'modal active';
     modal.innerHTML = `
-        <div class="modal-content" style="background: var(--card); border-radius: var(--radius); padding: 1.5rem; min-width: 350px; max-width: 90%; max-height: 80vh; overflow-y: auto; box-shadow: 0 4px 20px rgba(0,0,0,0.3);">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; border-bottom: 1px solid var(--border); padding-bottom: 0.75rem;">
-                <h3 style="margin: 0;">Add to Playlist</h3>
-                <button class="modal-close" style="background: none; border: none; color: var(--foreground); font-size: 1.5rem; cursor: pointer; padding: 0; line-height: 1;">&times;</button>
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3 class="modal-title">Add to Playlist</h3>
+                <button type="button" class="modal-close modal-x" aria-label="Close">&times;</button>
             </div>
             <div class="playlist-body" style="max-height: 300px; overflow-y: auto;">
                 <div class="create-new-playlist" style="padding: 12px; cursor: pointer; border-bottom: 1px solid var(--border); color: var(--primary); font-weight: 500;">
@@ -314,8 +316,7 @@ async function showMultiSelectPlaylistModal(tracks) {
     `;
 
     const closeModal = () => {
-        modal.remove();
-        document.body.style.overflow = '';
+        removeModal(modal);
     };
 
     modal.querySelector('.modal-close').addEventListener('click', closeModal);
@@ -324,7 +325,6 @@ async function showMultiSelectPlaylistModal(tracks) {
     });
 
     document.body.appendChild(modal);
-    document.body.style.overflow = 'hidden';
 
     await db.getPlaylists(true).then((playlists) => {
         const listEl = modal.querySelector('.playlist-list');
@@ -478,7 +478,7 @@ async function handleSelectionAction(action) {
                     await downloadTrackWithMetadata(
                         track,
                         downloadQualitySettings.getQuality(),
-                        MusicAPI.instance.tidalAPI,
+                        MusicAPI.instance.catalogAPI,
                         LyricsManager.instance
                     );
                 }
@@ -513,7 +513,67 @@ export async function initializePlayerEvents(player, audioPlayer, scrobbler, ui)
     let _previousTrackId = null;
     let _trackPlayStartTime = null;
 
+    const retryStream = (element, reason) => {
+        if (!player.currentTrack) return;
+        const failedSrc = element.currentSrc || element.src;
+        if (failedSrc && !retryStream.checkingSession && Date.now() - (retryStream.lastRenew || 0) > 60000) {
+            retryStream.checkingSession = true;
+            void isPlaybackSessionRejected(failedSrc)
+                .then((rejected) => {
+                    if (!rejected) return failStream(element, reason);
+                    clearPlaybackSession();
+                    retryStream.lastRenew = Date.now();
+                    console.warn(`${reason}: playback session rejected, renewing`);
+                    player.playTrackFromQueue(element.currentTime || 0);
+                })
+                .finally(() => {
+                    retryStream.checkingSession = false;
+                });
+            return;
+        }
+        failStream(element, reason);
+    };
+
+    const failStream = (element, reason) => {
+        if (player.recoverMidPlay(element, reason)) return;
+        const failed = player.currentStreamInfo;
+        const key = failed?.pickId || element.currentSrc || element.src || player.currentTrack?.id;
+        if (failStream.lastKey === key) return;
+        failStream.lastKey = key;
+        console.warn(`${reason}, giving up`);
+        reportPlayback(failed, false);
+        element.pause();
+        player.setLoadingState(false);
+        player.reportUnavailable(player.currentTrack, new Error(reason));
+    };
+
+    const STALL_TIMEOUT_MS = 12000;
+
     const setupMediaListeners = (element) => {
+        let stallTimer = null;
+        const clearStall = () => {
+            clearTimeout(stallTimer);
+            stallTimer = null;
+        };
+        const armStall = () => {
+            if (stallTimer || player.activeElement !== element || element.paused) return;
+            const stalledAt = element.currentTime;
+            stallTimer = setTimeout(() => {
+                stallTimer = null;
+                if (player.activeElement !== element || element.paused || !element.src) return;
+                if (element.readyState >= 3 || element.currentTime !== stalledAt) return;
+                retryStream(element, 'Stream stalled');
+            }, STALL_TIMEOUT_MS);
+        };
+        element.addEventListener('waiting', armStall);
+        element.addEventListener('stalled', armStall);
+        element.addEventListener('playing', clearStall);
+        element.addEventListener('pause', clearStall);
+        element.addEventListener('emptied', clearStall);
+        element.addEventListener('timeupdate', () => {
+            if (stallTimer && element.readyState >= 3) clearStall();
+        });
+
         element.addEventListener('loadstart', () => {
             if (player.activeElement === element) {
                 historyLoggedTrackId = null;
@@ -522,8 +582,6 @@ export async function initializePlayerEvents(player, audioPlayer, scrobbler, ui)
 
         element.addEventListener('play', async () => {
             if (player.activeElement !== element) return;
-
-            player.isLoadingTrack = false;
 
             if (!audioContextManager.isReady()) {
                 audioContextManager.init(element);
@@ -559,7 +617,7 @@ export async function initializePlayerEvents(player, audioPlayer, scrobbler, ui)
                 await updateWaveform();
             }
 
-            playPauseBtn.innerHTML = SVG_PAUSE(20);
+            player.renderPlayState();
             player.updateMediaSessionPlaybackState();
             player.updateMediaSessionPositionState();
             updateTabTitle(player);
@@ -573,9 +631,7 @@ export async function initializePlayerEvents(player, audioPlayer, scrobbler, ui)
 
         element.addEventListener('pause', () => {
             if (player.activeElement !== element) return;
-            if (!player.isLoadingTrack) {
-                playPauseBtn.innerHTML = SVG_PLAY(20);
-            }
+            player.renderPlayState();
             player.updateMediaSessionPlaybackState();
             player.updateMediaSessionPositionState();
         });
@@ -592,6 +648,7 @@ export async function initializePlayerEvents(player, audioPlayer, scrobbler, ui)
             }
             listeningTracker.forceFlush();
             _previousTrackId = null;
+            if (player.consumeSleepAtTrackEnd()) return;
             void player.playNext(0, { preserveGestureToken: true });
         });
 
@@ -712,23 +769,10 @@ export async function initializePlayerEvents(player, audioPlayer, scrobbler, ui)
             }
 
             console.error(`Media playback error (${element.id}):`, errorMsg, e);
-            player.isLoadingTrack = false;
-            playPauseBtn.innerHTML = SVG_PLAY(20);
+            player.setLoadingState(false);
 
-            const canFallback =
-                player.quality === 'HI_RES_LOSSLESS' &&
-                errorMsg.includes('Source not supported') &&
-                errorMsg.includes('0x80004005') &&
-                !player.isFallbackRetry;
-
-            if (canFallback) {
-                console.warn('Hi-Res failed due to DASH.js Error (FUCK DASH)');
-            }
-
-            if (player.currentTrack && error && error.code !== 1) {
-                if (player.isFallbackInProgress || canFallback) {
-                    return;
-                }
+            if (player.currentTrack && error && (error.code === 2 || error.code === 4)) {
+                retryStream(element, 'Stream failed');
             }
         });
 
@@ -784,24 +828,14 @@ export async function initializePlayerEvents(player, audioPlayer, scrobbler, ui)
     // Sleep Timer for desktop
     if (sleepTimerBtnDesktop) {
         sleepTimerBtnDesktop.addEventListener('click', () => {
-            if (player.isSleepTimerActive()) {
-                player.clearSleepTimer();
-                showNotification('Sleep timer cancelled');
-            } else {
-                showSleepTimerModal(player);
-            }
+            showSleepTimerModal(player);
         });
     }
 
     // Sleep Timer for mobile
     if (sleepTimerBtnMobile) {
         sleepTimerBtnMobile.addEventListener('click', () => {
-            if (player.isSleepTimerActive()) {
-                player.clearSleepTimer();
-                showNotification('Sleep timer cancelled');
-            } else {
-                showSleepTimerModal(player);
-            }
+            showSleepTimerModal(player);
         });
     }
 
@@ -1324,12 +1358,11 @@ export async function showAddToPlaylistModal(track) {
             const coverUrlInput = document.getElementById('playlist-cover-input');
             const coverToggleUrlBtn = document.getElementById('playlist-cover-toggle-url-btn');
             if (coverUploadBtn) {
-                coverUploadBtn.style.flex = '1';
                 coverUploadBtn.style.display = 'flex';
             }
             if (coverUrlInput) coverUrlInput.style.display = 'none';
             if (coverToggleUrlBtn) {
-                coverToggleUrlBtn.textContent = 'or URL';
+                coverToggleUrlBtn.textContent = 'Paste URL';
                 coverToggleUrlBtn.title = 'Switch to URL input';
             }
 
@@ -1612,6 +1645,9 @@ export async function handleTrackAction(
         await syncManager.syncLibraryItem(type, item, added);
 
         if (added && type === 'track' && scrobbler) {
+            if (sonosphereSettings.isEnabled() && sonosphereSettings.shouldLoveOnLike()) {
+                scrobbler.loveTrack(item);
+            }
             if (lastFMStorage.isEnabled() && lastFMStorage.shouldLoveOnLike()) {
                 scrobbler.loveTrack(item);
             }
@@ -1829,12 +1865,11 @@ export async function handleTrackAction(
                 const coverUrlInput = document.getElementById('playlist-cover-input');
                 const coverToggleUrlBtn = document.getElementById('playlist-cover-toggle-url-btn');
                 if (coverUploadBtn) {
-                    coverUploadBtn.style.flex = '1';
                     coverUploadBtn.style.display = 'flex';
                 }
                 if (coverUrlInput) coverUrlInput.style.display = 'none';
                 if (coverToggleUrlBtn) {
-                    coverToggleUrlBtn.textContent = 'or URL';
+                    coverToggleUrlBtn.textContent = 'Paste URL';
                     coverToggleUrlBtn.title = 'Switch to URL input';
                 }
 
@@ -1913,8 +1948,8 @@ export async function handleTrackAction(
 
         window.open(url, '_blank');
     } else if (action === 'open-in-harmony') {
-        const albumId = item.id;
-        const harmonyUrl = `https://harmony.pulsewidth.org.uk/release?url=${encodeURIComponent(`https://tidal.com/album/${albumId}`)}&gtin=&region=&musicbrainz=&deezer=&itunes=&spotify=&tidal=&beatport=`;
+        const gtin = item.upc || item.gtin || '';
+        const harmonyUrl = `https://harmony.pulsewidth.org.uk/release?url=&gtin=${encodeURIComponent(gtin)}&region=&musicbrainz=&deezer=&itunes=&spotify=&beatport=`;
         window.open(harmonyUrl, '_blank');
     } else if (action === 'track-info') {
         // Show detailed track info modal
@@ -1930,8 +1965,8 @@ export async function handleTrackAction(
                 : 'Unknown';
 
             infoHTML = `
-                <div style="padding: 1.5rem; max-width: 500px; max-height: 80vh; overflow-y: auto;">
-                    <h3 style="margin-bottom: 1rem; font-size: 1.3rem; font-weight: 600;">${escapeHtml(item.title)}</h3>
+                <div class="modal-content medium">
+                    <h3 class="modal-title" style="margin-bottom: 1rem;">${escapeHtml(item.title)}</h3>
                     <div style="color: var(--muted-foreground); font-size: 0.9rem; line-height: 1.8;">
                         <div style="margin-bottom: 1rem; padding: 0.75rem; background: var(--accent); border-radius: 8px;">
                             <p style="color: var(--primary); font-weight: 500;">Unreleased Track</p>
@@ -2000,8 +2035,8 @@ export async function handleTrackAction(
             const bitrate = item.bitrate ? `${item.bitrate} kbps` : '';
 
             infoHTML = `
-                <div style="padding: 1.5rem; max-width: 500px; max-height: 80vh; overflow-y: auto;">
-                    <h3 style="margin-bottom: 1rem; font-size: 1.3rem; font-weight: 600;">${escapeHtml(item.title)}</h3>
+                <div class="modal-content medium">
+                    <h3 class="modal-title" style="margin-bottom: 1rem;">${escapeHtml(item.title)}</h3>
                     <div style="color: var(--muted-foreground); font-size: 0.9rem; line-height: 1.8;">
                         <div style="display: grid; gap: 0.5rem;">
                             <p><strong style="color: var(--foreground);">Artist:</strong> ${escapeHtml(getTrackArtists(item))}</p>
@@ -2057,16 +2092,14 @@ export async function handleTrackAction(
 
         // Create and show modal
         const modal = document.createElement('div');
-        modal.className = 'modal-overlay';
-        modal.style.cssText =
-            'position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.8); display: flex; align-items: center; justify-content: center; z-index: 10000;';
+        modal.className = 'modal active';
         modal.innerHTML = infoHTML;
         modal.onclick = (e) => {
-            if (e.target === modal) modal.remove();
+            if (e.target === modal) removeModal(modal);
         };
         const closeBtn = modal.querySelector('.track-info-close-btn');
         if (closeBtn) {
-            closeBtn.onclick = () => modal.remove();
+            closeBtn.onclick = () => removeModal(modal);
         }
         document.body.appendChild(modal);
     } else if (action === 'open-original-url') {
@@ -2894,51 +2927,104 @@ export function initializeTrackInteractions(player, api, mainContent, contextMen
     }
 }
 
+const SLEEP_PRESETS = [
+    [15, '15 min'],
+    [30, '30 min'],
+    [45, '45 min'],
+    [60, '1 hour'],
+    [90, '1.5 hours'],
+    [120, '2 hours'],
+];
+
+function formatMinutes(m) {
+    if (m < 60) return `${m} minute${m === 1 ? '' : 's'}`;
+    const h = m / 60;
+    return Number.isInteger(h) ? `${h} hour${h === 1 ? '' : 's'}` : `${Math.floor(h)}h ${m % 60}m`;
+}
+
+let sleepModalBound = false;
+
 function showSleepTimerModal(player) {
     const modal = document.getElementById('sleep-timer-modal');
     if (!modal) return;
+    const grid = modal.querySelector('.sleep-presets');
+    const status = modal.querySelector('.sleep-status');
+    const statusTime = modal.querySelector('.sleep-status-time');
+    const custom = document.getElementById('custom-minutes');
 
-    const closeModal = () => {
-        modal.classList.remove('active');
-        cleanup();
+    if (!grid.childElementCount) {
+        grid.innerHTML =
+            SLEEP_PRESETS.map(
+                ([m, l]) => `<button type="button" class="sleep-chip" data-minutes="${m}">${l}</button>`
+            ).join('') +
+            '<button type="button" class="sleep-chip sleep-chip-wide" data-minutes="track">End of current track</button>';
+    }
+
+    const render = () => {
+        const active = player.isSleepTimerActive();
+        status.hidden = !active;
+        if (!active) return;
+        if (player.sleepTimer === 'track') {
+            statusTime.textContent = 'After this track';
+        } else {
+            const r = player.getSleepTimerRemaining() || 0;
+            const h = Math.floor(r / 3600);
+            const m = Math.floor((r % 3600) / 60);
+            const s = r % 60;
+            statusTime.textContent = `${h ? `${h}:${String(m).padStart(2, '0')}` : m}:${String(s).padStart(2, '0')}`;
+        }
+        modal.querySelector('#sleep-extend-btn').hidden = player.sleepTimer === 'track';
     };
 
-    const handleOptionClick = (e) => {
-        const timerOption = e.target.closest('.timer-option');
-        if (timerOption) {
-            let minutes;
-            if (timerOption.id === 'custom-timer-btn') {
-                const customInput = document.getElementById('custom-minutes');
-                minutes = parseInt(customInput.value);
-                if (!minutes || minutes < 1) {
-                    showNotification('Please enter a valid number of minutes');
+    if (!sleepModalBound) {
+        sleepModalBound = true;
+        const close = () => modal.classList.remove('active');
+        const start = (minutes) => {
+            player.setSleepTimer(minutes);
+            showNotification(
+                minutes === 'track'
+                    ? 'Playback will stop after this track'
+                    : `Sleep timer set for ${formatMinutes(minutes)}`
+            );
+            close();
+        };
+        modal.addEventListener('click', (e) => {
+            const chip = e.target.closest('.sleep-chip');
+            if (chip) {
+                const v = chip.dataset.minutes;
+                start(v === 'track' ? 'track' : parseInt(v, 10));
+                return;
+            }
+            const id = e.target.closest('button')?.id;
+            if (id === 'custom-timer-btn') {
+                const m = parseInt(custom.value, 10);
+                if (!m || m < 1 || m > 720) {
+                    custom.focus();
+                    custom.classList.add('invalid');
                     return;
                 }
-            } else {
-                minutes = parseInt(timerOption.dataset.minutes);
+                custom.value = '';
+                start(m);
+            } else if (id === 'sleep-off-btn') {
+                player.clearSleepTimer();
+                showNotification('Sleep timer turned off');
+                close();
+            } else if (id === 'sleep-extend-btn') {
+                player.extendSleepTimer(15);
+                render();
+            } else if (id === 'cancel-sleep-timer' || e.target.classList.contains('modal-overlay')) {
+                close();
             }
+        });
+        custom.addEventListener('input', () => custom.classList.remove('invalid'));
+        custom.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') document.getElementById('custom-timer-btn').click();
+        });
+        document.addEventListener('sleeptimer:tick', () => {
+            if (modal.classList.contains('active')) render();
+        });
+    }
 
-            if (minutes) {
-                player.setSleepTimer(minutes);
-                showNotification(`Sleep timer set for ${minutes} minute${minutes === 1 ? '' : 's'}`);
-                closeModal();
-            }
-        }
-    };
-
-    const handleCancel = (e) => {
-        if (e.target.id === 'cancel-sleep-timer' || e.target.classList.contains('modal-overlay')) {
-            closeModal();
-        }
-    };
-
-    const cleanup = () => {
-        modal.removeEventListener('click', handleOptionClick);
-        modal.removeEventListener('click', handleCancel);
-    };
-
-    modal.addEventListener('click', handleOptionClick);
-    modal.addEventListener('click', handleCancel);
-
+    render();
     modal.classList.add('active');
 }

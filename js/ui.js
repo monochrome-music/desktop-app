@@ -1,5 +1,7 @@
 //js/ui.js
 import { showNotification } from './downloads.js';
+import { removeModal } from './modal.js';
+import { renderSocialLinksHTML } from './social-links.js';
 import {
     formatTime,
     createPlaceholder,
@@ -13,9 +15,7 @@ import {
     calculateTotalDuration,
     formatDuration,
     escapeHtml,
-    decodeHtml,
     getShareUrl,
-    createModal,
 } from './utils.js';
 import { openLyricsPanel, renderLyricsInFullscreen, clearFullscreenLyricsSync } from './lyrics.js';
 import {
@@ -41,7 +41,6 @@ import { Visualizer } from './visualizer.js';
 import { audioContextManager } from './audio-context.js';
 import { navigate } from './router.js';
 import { sidePanelManager } from './side-panel.js';
-import { searchCommunityPlaylists } from './community-playlists.js';
 import {
     renderUnreleasedPage as renderUnreleasedTrackerPage,
     renderTrackerArtistPage as renderTrackerArtistContent,
@@ -53,12 +52,10 @@ import {
     createTrackFromSong,
 } from './tracker.js';
 
-let _isBlockedCopyright = (_c) => false;
 let _isBlockedTrackerProject = (_s, _p) => false;
 let _isBlockedTrackerTrack = (_t) => false;
 import('./content-filter.ts')
     .then((m) => {
-        _isBlockedCopyright = m.isBlockedCopyright;
         _isBlockedTrackerProject = m.isBlockedTrackerProject;
         _isBlockedTrackerTrack = m.isBlockedTrackerTrack;
     })
@@ -82,17 +79,8 @@ import {
     SVG_BIN,
     SVG_TRASH,
     SVG_GLOBE,
-    SVG_INSTAGRAM,
-    SVG_FACEBOOK,
-    SVG_YOUTUBE,
-    SVG_TWITTER,
-    SVG_LINK,
-    SVG_SOUNDCLOUD,
-    SVG_APPLE,
     SVG_REPEAT,
     SVG_REPEAT_ONE,
-    SVG_PLAY_LARGE,
-    SVG_PAUSE_LARGE,
     SVG_MINUS,
     SVG_SQUARE_PEN,
     SVG_SHARE,
@@ -105,131 +93,6 @@ import {
     SVG_SEARCH,
     SVG_CHECKBOX,
 } from './icons.js';
-
-const AOTY_BASE = 'https://aoty.edideaur.works';
-const AOTY_CACHE_TTL = 86_400_000; // 24 hours
-const AOTY_CACHE_PREFIX = 'aoty_cache_v2_'; // bumped when base moved to aoty.edideaur.works
-const AOTY_FETCH_TIMEOUT_MS = 15_000;
-// openapi.json declares scores/counts as integer|null, but the live API also
-// emits numeric strings ("80"), comma counts ("3,087") and the "NR" sentinel.
-function aotyScore(v) {
-    if (v == null) return null;
-    if (typeof v === 'number') return Number.isFinite(v) ? Math.trunc(v) : null;
-    const s = String(v).trim();
-    if (!s || s.toUpperCase() === 'NR') return null;
-    const n = Number(s.replace(/,/g, ''));
-    return Number.isFinite(n) ? Math.trunc(n) : null;
-}
-
-function aotyCount(v) {
-    return aotyScore(v);
-}
-
-// ListDetailItem rank is integer|null per spec, string per live API.
-function aotyRank(v) {
-    if (v == null || v === '') return '';
-    if (typeof v === 'number' && Number.isFinite(v)) return String(Math.trunc(v));
-    return String(v).trim();
-}
-
-// Live /list/{slug} items use a combined "Artist - Title" string while the
-// spec documents separate artist/album/title fields. Support both.
-function aotySplitArtistTitle(combined) {
-    const s = String(combined || '');
-    const sep = s.indexOf(' - ');
-    if (sep > 0) return { artist: s.slice(0, sep).trim(), title: s.slice(sep + 3).trim() };
-    return { artist: '', title: s.trim() };
-}
-
-function aotyListItemParts(item) {
-    const artist = item?.artist || aotySplitArtistTitle(item?.album || item?.title).artist;
-    const title = item?.album || aotySplitArtistTitle(item?.title).title || item?.title || '';
-    return { artist: artist || '', title: title || '', rank: aotyRank(item?.rank) };
-}
-
-function aotyCoverUrl(url) {
-    if (!url) return url;
-    return String(url).replace(/(https?:\/\/cdn2\.albumoftheyear\.org\/)\d+x0\//, '$15000x0/');
-}
-
-async function fetchAOTY(path, { timeoutMs = AOTY_FETCH_TIMEOUT_MS, skipCache = false } = {}) {
-    if (!path || !path.startsWith('/')) throw new Error(`AOTY: path must start with "/": ${path}`);
-    const key = `${AOTY_CACHE_PREFIX}${path}`;
-    if (!skipCache) {
-        try {
-            const raw = localStorage.getItem(key);
-            if (raw) {
-                const { ts, data } = JSON.parse(raw);
-                if (Date.now() - ts < AOTY_CACHE_TTL) return data;
-            }
-        } catch {}
-    }
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    let res;
-    try {
-        res = await fetch(`${AOTY_BASE}${path}`, {
-            headers: { Accept: 'application/json' },
-            signal: ctrl.signal,
-        });
-    } catch (e) {
-        if (e?.name === 'AbortError') throw new Error(`AOTY request timed out: ${path}`);
-        throw e;
-    } finally {
-        clearTimeout(timer);
-    }
-    if (!res.ok) {
-        let detail = '';
-        try {
-            const body = await res.json();
-            detail = body?.detail ? `, ${body.detail}` : '';
-        } catch {}
-        const err = new Error(`AOTY request failed: ${res.status} ${path}${detail}`);
-        err.status = res.status;
-        throw err;
-    }
-    const data = await res.json();
-    if (!skipCache) {
-        try {
-            localStorage.setItem(key, JSON.stringify({ ts: Date.now(), data }));
-        } catch {}
-    }
-    return data;
-}
-
-function aotyNorm(s) {
-    return (s || '')
-        .toLowerCase()
-        .replace(/\(.*?\)/g, '')
-        .replace(/\[.*?\]/g, '')
-        .replace(/\bdeluxe\b.*/i, '')
-        .replace(/\bexpanded\b.*/i, '')
-        .replace(/\banniversary\b.*/i, '')
-        .replace(/\bremastered\b.*/i, '')
-        .replace(/\bbonus\b.*/i, '')
-        .replace(/feat\..*$/i, '')
-        .replace(/ft\..*$/i, '')
-        .replace(/[^a-z0-9]/g, '');
-}
-
-function updateAOTYMustHearIndex(albums) {
-    if (!albums?.length) return;
-    try {
-        const index = JSON.parse(localStorage.getItem('aoty_musthear') || '{}');
-        for (const a of albums) {
-            if (a.mustHear) index[`${aotyNorm(a.artist)}\x00${aotyNorm(a.title)}`] = true;
-        }
-        localStorage.setItem('aoty_musthear', JSON.stringify(index));
-    } catch {}
-}
-
-function checkAOTYMustHear(artist, title) {
-    try {
-        const index = JSON.parse(localStorage.getItem('aoty_musthear') || '{}');
-        return index[`${aotyNorm(artist)}\x00${aotyNorm(title)}`] === true;
-    } catch {}
-    return false;
-}
 
 const setFullscreenUIToggleIcon = (button, visualizerOnlyMode) => {
     if (!button) return;
@@ -296,7 +159,7 @@ export class UIRenderer {
         this.searchAbortController = null;
         this.vibrantColorCache = new Map();
         this.visualizer = null;
-        this.renderLock = false;
+        this.renderLock = 0;
         this.lastRecommendedTracks = [];
         this.currentArtistId = null;
         try {
@@ -345,8 +208,6 @@ export class UIRenderer {
                 await this.renderHomeEditorsPicks(true, 'home-editors-picks');
             }
         });
-
-        this.loadDonateGoal();
     }
 
     static async initialize(api, player) {
@@ -454,7 +315,7 @@ export class UIRenderer {
                             ? this.api.getArtistPictureUrl(item.cover)
                             : this.api.getCoverUrl(item.cover);
                     const coverClass = item.type === 'artist' ? 'artist' : '';
-                    iconHTML = `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${coverUrl}" class="pinned-item-cover ${coverClass}" alt="${escapeHtml(item.name)}" loading="lazy" onerror="this.src='images/monochrome_logo.svg'">`;
+                    iconHTML = `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${coverUrl}" class="pinned-item-cover ${coverClass}" alt="${escapeHtml(item.name)}" loading="lazy" onerror="this.src='/images/monochrome_logo.svg'">`;
                 }
 
                 return `
@@ -586,14 +447,14 @@ export class UIRenderer {
             if (isVideo && this.currentPage === 'playlist') {
                 const videoCoverUrl = this.api.getVideoCoverUrl(track.imageId);
                 if (videoCoverUrl) {
-                    trackImageHTML = `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${videoCoverUrl}" alt="" class="track-item-cover" loading="eager" onerror="this.src='images/monochrome_logo.svg';this.onerror=null;">`;
+                    trackImageHTML = `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${videoCoverUrl}" alt="" class="track-item-cover" loading="eager" onerror="this.src='/images/monochrome_logo.svg';this.onerror=null;">`;
                 } else {
                     trackImageHTML = `<div class="track-item-cover video-icon-placeholder" style="display: flex; align-items: center; justify-content: center; background: var(--secondary);">${SVG_VIDEO(20, { style: 'opacity: 0.7;' })}</div>`;
                 }
             } else if (isVideo && (this.currentPage === 'search' || this.currentPage === 'library')) {
                 const videoCoverUrl = this.api.getVideoCoverUrl(track.imageId);
                 if (videoCoverUrl) {
-                    trackImageHTML = `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${videoCoverUrl}" alt="" class="track-item-cover" loading="eager" onerror="this.src='images/monochrome_logo.svg';this.onerror=null;">`;
+                    trackImageHTML = `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${videoCoverUrl}" alt="" class="track-item-cover" loading="eager" onerror="this.src='/images/monochrome_logo.svg';this.onerror=null;">`;
                 } else {
                     trackImageHTML = `<div class="track-item-cover video-icon-placeholder" style="display: flex; align-items: center; justify-content: center; background: var(--secondary);">${SVG_PLAY(16, { style: 'opacity: 0.7;' })}</div>`;
                 }
@@ -673,6 +534,7 @@ export class UIRenderer {
         return `
             <div class="${classList}"
                  data-track-id="${track.id}"
+                 data-track-index="${index}"
                  ${isVideo ? 'data-type="video"' : 'data-type="track"'}
                  ${track.isLocal ? 'data-is-local="true"' : ''}
                  ${isUnavailable ? 'title="This track is currently unavailable"' : ''}
@@ -719,31 +581,21 @@ export class UIRenderer {
         let imageUrl =
             type === 'artist' ? this.api.getArtistPictureUrl(cover, size) : this.api.getCoverUrl(cover, size);
         if (!imageUrl) {
-            imageUrl = 'images/monochrome_logo.svg';
+            imageUrl = '/images/monochrome_logo.svg';
         }
 
         if (videoCoverUrl) {
             return `<video src="${videoCoverUrl}" poster="${imageUrl}" class="${className}" alt="${alt}" preload="metadata" playsinline muted></video>`;
         }
 
-        if (
-            isEditorsPick &&
-            cover &&
-            typeof cover === 'string' &&
-            !cover.startsWith('http') &&
-            !cover.startsWith('blob:') &&
-            !cover.startsWith('assets/')
-        ) {
-            const formattedId = String(cover).replace(/-/g, '/');
-            const tidalUrl = `https://resources.tidal.com/images/${formattedId}/320x320.jpg`;
-            const wsrvUrl = `https://wsrv.nl/?url=${encodeURIComponent(tidalUrl)}&w=250&h=250&output=webp`;
+        if (isEditorsPick && cover && typeof cover === 'string' && !cover.startsWith('http')) {
             const fetchPriorityAttr = loading === 'eager' ? ' fetchpriority="high"' : '';
-            return `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${wsrvUrl}" class="${className}" alt="${alt}" loading="${loading}"${fetchPriorityAttr} onerror="this.src='images/monochrome_logo.svg';this.onerror=null;">`;
+            return `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="/images/monochrome_logo.svg" class="${className}" alt="${alt}" loading="${loading}"${fetchPriorityAttr}>`;
         }
 
         const loadingAttr = loading && loading !== 'eager' ? ` loading="${loading}"` : '';
         const fetchPriorityAttr = loading === 'eager' ? ' fetchpriority="high"' : '';
-        return `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${imageUrl}" class="${className}" alt="${alt}"${loadingAttr}${fetchPriorityAttr} onerror="this.src='images/monochrome_logo.svg';this.onerror=null;">`;
+        return `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${imageUrl}" class="${className}" alt="${alt}"${loadingAttr}${fetchPriorityAttr} onerror="this.src='/images/monochrome_logo.svg';this.onerror=null;">`;
     }
 
     createBaseCardHTML({
@@ -1062,6 +914,7 @@ export class UIRenderer {
                         <div class="skeleton skeleton-track-artist"></div>
                     </div>
                 </div>
+                <div class="skeleton skeleton-track-like"></div>
                 <div class="skeleton skeleton-track-duration"></div>
                 <div class="skeleton skeleton-track-actions"></div>
             </div>
@@ -1210,15 +1063,28 @@ export class UIRenderer {
         // Check if there are multiple discs in the tracks array
         const hasMultipleDiscs = tracks.some((t) => (t.volumeNumber || t.discNumber || 1) > 1);
 
+        // createTrackItemHTML returns '' for hardcoded-blocked items, so keep the
+        // rows and their tracks paired instead of indexing by list position.
+        const renderedTracks = [];
         tempDiv.innerHTML = tracks
-            .map((track, i) =>
-                this.createTrackItemHTML(track, i, showCover, hasMultipleDiscs, useTrackNumber, inlineLike)
-            )
+            .map((track, i) => {
+                const html = this.createTrackItemHTML(
+                    track,
+                    i,
+                    showCover,
+                    hasMultipleDiscs,
+                    useTrackNumber,
+                    inlineLike
+                );
+                if (html) renderedTracks.push(track);
+                return html;
+            })
             .join('');
 
-        // Bind data to elements immediately using index, avoiding selector ambiguity
+        // Bind data to elements using the same pairing used during rendering,
+        // otherwise a skipped row would shift every later row onto another track.
         Array.from(tempDiv.children).forEach((element, index) => {
-            const track = tracks[index];
+            const track = renderedTracks[index];
             if (element && track) {
                 trackDataStore.set(element, track);
                 // Async update for like button
@@ -1362,9 +1228,9 @@ export class UIRenderer {
     }
 
     getFullscreenQualityBadgeHTML(track) {
-        const nowPlayingTitle = document.querySelector('.now-playing-bar .title');
+        const nowPlayingTitle = document.querySelector('.now-playing-bar .np-quality');
         if (nowPlayingTitle && this.player?.currentTrack?.id === track?.id) {
-            const badges = Array.from(nowPlayingTitle.querySelectorAll('.shaka-quality-badge, .quality-badge'));
+            const badges = Array.from(nowPlayingTitle.querySelectorAll('.quality-badge'));
             const liveBadge = badges.find((badge) => getComputedStyle(badge).display !== 'none') || badges[0];
             if (liveBadge) {
                 const badgeClone = liveBadge.cloneNode(true);
@@ -1551,11 +1417,6 @@ export class UIRenderer {
         coverCard?.classList.toggle('cd', isCdMode);
         cdRing?.classList.toggle('cd', isCdMode);
 
-        const needsVideoCover = track.type !== 'video' && !track.videoCoverResult;
-        const videoCoverRequest = needsVideoCover
-            ? this.api.getVideoArtwork(getTrackTitle(track), getTrackArtists(track))
-            : null;
-
         await this.updateFullscreenMetadata(track, nextTrack);
 
         if (nextTrack) {
@@ -1569,12 +1430,24 @@ export class UIRenderer {
         const canRenderLyrics = Boolean(
             lyricsManager && activeElement && lyricsPane && lyricsContent && track.type !== 'video'
         );
+        const lyricsToken = (this.fullscreenLyricsToken = {});
         if (canRenderLyrics) {
-            if (lyricsToggleBtn) lyricsToggleBtn.style.removeProperty('display');
-            overlay.classList.remove('lyrics-unavailable');
             clearFullscreenLyricsSync(lyricsContent);
-            await renderLyricsInFullscreen(track, activeElement, lyricsManager, lyricsContent);
+            void new Promise((resolve) => setTimeout(resolve, isAlreadyOpen ? 0 : 460))
+                .then(() =>
+                    this.fullscreenLyricsToken === lyricsToken
+                        ? renderLyricsInFullscreen(track, activeElement, lyricsManager, lyricsContent)
+                        : undefined
+                )
+                .then((amLyrics) => {
+                    if (this.fullscreenLyricsToken !== lyricsToken) return;
+                    this.watchFullscreenLyricsAvailability(amLyrics, overlay);
+                    if (!amLyrics) overlay.classList.add('lyrics-unavailable');
+                    this.updateFullscreenLyricsVisibility(overlay);
+                })
+                .catch(() => {});
         } else {
+            this.watchFullscreenLyricsAvailability(null, overlay);
             if (lyricsToggleBtn) lyricsToggleBtn.style.display = 'none';
             overlay.classList.add('lyrics-unavailable');
             if (lyricsContent) {
@@ -1606,24 +1479,6 @@ export class UIRenderer {
         this.setupFullscreenControls();
         overlay.style.display = 'flex';
 
-        if (videoCoverRequest) {
-            try {
-                const result = await videoCoverRequest;
-                const videoCoverUrl = result?.videoUrl || result?.hlsUrl;
-                if (
-                    videoCoverUrl &&
-                    this.player?.currentTrack?.id === track.id &&
-                    getComputedStyle(overlay).display !== 'none'
-                ) {
-                    track.videoCoverUrl = videoCoverUrl;
-                    track.videoCoverResult = result;
-                    await this.updateFullscreenMetadata(track, this.player?.getNextTrack());
-                }
-            } catch (error) {
-                console.warn('Failed to load fullscreen video artwork:', error);
-            }
-        }
-
         if (fullscreenCoverNoRoundSettings.isEnabled()) {
             overlay.classList.add('fullscreen-cover-no-round');
         } else {
@@ -1641,6 +1496,40 @@ export class UIRenderer {
         this.setupFullscreenDismissHandle(overlay);
         this.setupFullscreenLyricsToggle(overlay);
         await this.refreshFullscreenVisualizerState(activeElement);
+    }
+
+    watchFullscreenLyricsAvailability(amLyrics, overlay) {
+        this.fullscreenLyricsObserver?.disconnect();
+        this.fullscreenLyricsObserver = null;
+        clearTimeout(this.fullscreenLyricsEmptyTimer);
+        if (!amLyrics || !overlay) return;
+
+        const setUnavailable = (unavailable) => {
+            if (overlay.classList.contains('lyrics-unavailable') === unavailable) return;
+            overlay.classList.toggle('lyrics-unavailable', unavailable);
+            this.updateFullscreenLyricsVisibility(overlay);
+        };
+
+        const check = () => {
+            if (!amLyrics.isConnected) {
+                this.fullscreenLyricsObserver?.disconnect();
+                clearTimeout(this.fullscreenLyricsEmptyTimer);
+                return;
+            }
+            const empty = !amLyrics.isLoading && !(amLyrics.lyrics?.length > 0);
+            clearTimeout(this.fullscreenLyricsEmptyTimer);
+            if (empty) {
+                this.fullscreenLyricsEmptyTimer = setTimeout(() => setUnavailable(true), 450);
+            } else if (!amLyrics.isLoading) {
+                setUnavailable(false);
+            }
+        };
+
+        if (amLyrics.shadowRoot) {
+            this.fullscreenLyricsObserver = new MutationObserver(check);
+            this.fullscreenLyricsObserver.observe(amLyrics.shadowRoot, { childList: true, subtree: true });
+        }
+        Promise.resolve(amLyrics.updateComplete).then(check, check);
     }
 
     updateFullscreenLyricsVisibility(overlay = document.getElementById('fullscreen-cover-overlay')) {
@@ -1702,7 +1591,11 @@ export class UIRenderer {
 
         if (animate) {
             await new Promise((resolve) => {
+                let done = false;
                 const finish = () => {
+                    if (done) return;
+                    done = true;
+                    overlay.removeEventListener('animationend', handleTransitionEnd);
                     overlay.removeEventListener('transitionend', handleTransitionEnd);
                     overlay.classList.remove('fullscreen-dragging', 'fullscreen-dismissing');
                     overlay.style.removeProperty('--fullscreen-drag-offset');
@@ -1711,13 +1604,14 @@ export class UIRenderer {
                 };
 
                 const handleTransitionEnd = (event) => {
-                    if (event.target !== overlay.querySelector('.fullscreen-cover-content')) return;
+                    if (event.target !== overlay) return;
                     finish();
                 };
 
+                overlay.addEventListener('animationend', handleTransitionEnd);
                 overlay.addEventListener('transitionend', handleTransitionEnd);
                 overlay.classList.add('fullscreen-dismissing');
-                window.setTimeout(finish, 280);
+                window.setTimeout(finish, 360);
             });
         }
 
@@ -1732,6 +1626,7 @@ export class UIRenderer {
         const overlay = document.getElementById('fullscreen-cover-overlay');
         const coverImage = document.getElementById('fullscreen-cover-image');
         const lyricsContent = document.getElementById('fullscreen-lyrics-content');
+        this.fullscreenLyricsToken = null;
         if (coverImage && coverImage.vanillaTilt) {
             coverImage.vanillaTilt.destroy();
         }
@@ -2251,30 +2146,7 @@ export class UIRenderer {
             };
         }
 
-        let lastPausedState = null;
-        const SPINNER_32 =
-            '<svg class="animate-spin" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
-        const updatePlayBtn = () => {
-            const activeEl = this.player.activeElement;
-            const isPaused = activeEl.paused;
-            document.getElementById('fullscreen-cover-overlay')?.classList.toggle('fullscreen-paused', isPaused);
-
-            if (this.player.isLoadingTrack) {
-                if (lastPausedState !== 'loading') {
-                    playBtn.innerHTML = SPINNER_32;
-                    lastPausedState = 'loading';
-                }
-                return;
-            }
-            if (isPaused === lastPausedState) return;
-            lastPausedState = isPaused;
-
-            if (isPaused) {
-                playBtn.innerHTML = SVG_PLAY_LARGE(32);
-            } else {
-                playBtn.innerHTML = SVG_PAUSE_LARGE(32);
-            }
-        };
+        const updatePlayBtn = () => this.player.renderPlayState();
 
         updatePlayBtn();
 
@@ -2639,7 +2511,7 @@ export class UIRenderer {
         }
 
         if (pageId === 'donate') {
-            this.loadDonateGoal();
+            this.setupCryptoCopy();
         }
     }
 
@@ -2672,40 +2544,6 @@ export class UIRenderer {
         });
     }
 
-    async loadDonateGoal() {
-        this.setupCryptoCopy();
-
-        const goalPercent = document.getElementById('donate-goal-percent');
-        const goalProgress = document.getElementById('donate-goal-progress');
-        const donateBtn = document.querySelector('#page-donate a.btn-primary');
-
-        const sidebarProgress = document.getElementById('sidebar-donate-goal-progress');
-        const sidebarText = document.getElementById('sidebar-donate-goal-text');
-
-        try {
-            const response = await fetch('https://tracks.monochrome.st/goal');
-            const data = await response.json();
-            let percentage = 0;
-
-            if (data && data.percentage) {
-                // New format: {"percentage":"76%"}
-                percentage = parseFloat(data.percentage.replace('%', ''));
-            }
-
-            if (goalPercent) goalPercent.textContent = `${percentage.toFixed(1)}%`;
-            if (goalProgress) goalProgress.style.width = `${percentage}%`;
-
-            if (sidebarText) {
-                sidebarText.textContent = `${percentage.toFixed(0)}%`;
-            }
-            if (sidebarProgress) {
-                sidebarProgress.style.width = `${percentage}%`;
-            }
-        } catch (error) {
-            // lowk wrapping it in the try-catch for the larp
-        }
-    }
-
     async renderPartiesPage() {
         await this.showPage('parties');
         const authRequired = document.getElementById('parties-auth-required');
@@ -2717,7 +2555,7 @@ export class UIRenderer {
 
         const authServerAvailable = await this.checkPartiesServerAvailable();
         if (areListeningPartiesDisabled() || !authServerAvailable) {
-            if (disabledNotice) disabledNotice.style.display = 'block';
+            if (disabledNotice) disabledNotice.style.display = '';
             if (hostControls) hostControls.style.display = 'none';
             if (authRequired) authRequired.style.display = 'none';
             if (activeParty) activeParty.style.display = 'none';
@@ -2726,7 +2564,7 @@ export class UIRenderer {
 
         if (disabledNotice) disabledNotice.style.display = 'none';
         if (partyManager.currentParty?.id) {
-            if (activeParty) activeParty.style.display = 'block';
+            if (activeParty) activeParty.style.display = '';
             if (hostControls) hostControls.style.display = 'none';
             if (authRequired) authRequired.style.display = 'none';
             if (returnBtn) returnBtn.onclick = () => navigate(`/party/${partyManager.currentParty.id}`);
@@ -2734,11 +2572,11 @@ export class UIRenderer {
         }
 
         if (activeParty) activeParty.style.display = 'none';
-        if (hostControls) hostControls.style.display = 'block';
+        if (hostControls) hostControls.style.display = '';
         if (authManager.user) {
             if (authRequired) authRequired.style.display = 'none';
         } else {
-            if (authRequired) authRequired.style.display = 'block';
+            if (authRequired) authRequired.style.display = '';
             if (loginBtn) loginBtn.onclick = () => navigate('/account');
         }
     }
@@ -3028,11 +2866,12 @@ export class UIRenderer {
     }
 
     async renderHomePage() {
-        if (this.renderLock) return;
-        this.renderLock = true;
+        await this.showPage('home');
+        if (this.renderLock && Date.now() - this.renderLock < 20000) return;
+        const lock = (this.renderLock = Date.now());
+        let unlockLater = false;
 
         try {
-            await this.showPage('home');
             await this.setupHomeTabs();
 
             const welcomeEl = document.getElementById('home-welcome');
@@ -3074,17 +2913,18 @@ export class UIRenderer {
                     }
                 };
 
-            await this.renderHomeRecent();
-
-            // Load dynamic sections in parallel with pre-fetched seeds
-            const seeds = await this.getSeeds();
-            await Promise.all([
+            const seeds = this.getSeeds();
+            unlockLater = true;
+            void Promise.allSettled([
+                this.renderHomeRecent(),
                 this.renderHomeSongs(false, seeds),
                 this.renderHomeAlbums(false, seeds),
                 this.renderHomeArtists(false, seeds),
-            ]);
+            ]).finally(() => {
+                if (this.renderLock === lock) this.renderLock = 0;
+            });
         } finally {
-            this.renderLock = false;
+            if (!unlockLater && this.renderLock === lock) this.renderLock = 0;
         }
     }
 
@@ -3117,9 +2957,6 @@ export class UIRenderer {
                 if (tab.dataset.tab === 'editors-picks') {
                     await this.renderHomeEditorsPicks(false, 'home-editors-picks');
                 }
-                if (tab.dataset.tab === 'aoty') {
-                    await this.renderAOTYPage();
-                }
             });
         }
     }
@@ -3135,34 +2972,12 @@ export class UIRenderer {
         container.innerHTML = `<div class="card-grid">${this.createSkeletonCards(12)}</div>`;
 
         try {
-            const response = await fetch('https://hot.monochrome.tf/');
-            if (!response.ok) throw new Error('Failed to load explore data');
-            const data = await response.json();
+            const deezer = this.api.deezerRecs;
+            const [genres, data] = await Promise.all([deezer.genres().catch(() => []), deezer.explore(0)]);
 
             container.innerHTML = '';
 
-            const GENRES = [
-                { id: 'hip_hop', name: 'Hip-Hop' },
-                { id: 'rnb', name: 'R&B / Soul' },
-                { id: 'blues', name: 'Blues' },
-                { id: 'classical', name: 'Classical' },
-                { id: 'country', name: 'Country' },
-                { id: 'dance_electronic', name: 'Dance & Electronic' },
-                { id: 'americana', name: 'Folk / Americana' },
-                { id: 'world', name: 'Global' },
-                { id: 'gospel', name: 'Gospel / Christian' },
-                { id: 'jazz', name: 'Jazz' },
-                { id: 'kpop', name: 'K-Pop' },
-                { id: 'kids', name: 'Kids' },
-                { id: 'latin', name: 'Latin' },
-                { id: 'metal', name: 'Metal' },
-                { id: 'pop', name: 'Pop' },
-                { id: 'reggae', name: 'Reggae / Dancehall' },
-                { id: 'retro', name: 'Legacy' },
-                { id: 'indierock', name: 'Rock / Indie' },
-            ];
-
-            if (GENRES.length > 0) {
+            if (genres.length > 0) {
                 const genresSection = document.createElement('section');
                 genresSection.className = 'content-section';
                 genresSection.innerHTML = `<h2 class="section-title">Genres</h2>`;
@@ -3171,13 +2986,15 @@ export class UIRenderer {
                 genresGrid.style.display = 'flex';
                 genresGrid.style.flexWrap = 'wrap';
                 genresGrid.style.gap = '0.5rem';
-                genresGrid.innerHTML = GENRES.map(
-                    (genre) => `
+                genresGrid.innerHTML = genres
+                    .map(
+                        (genre) => `
                     <div class="card genre-card" data-genre-id="${genre.id}" data-genre-name="${escapeHtml(genre.name)}" style="cursor: pointer; background: var(--secondary); padding: 0.6rem 1rem; border-radius: var(--radius); border: 1px solid var(--border);">
                         <h3 style="margin: 0; font-size: 0.875rem; font-weight: 600;">${escapeHtml(genre.name)}</h3>
                     </div>
                 `
-                ).join('');
+                    )
+                    .join('');
 
                 genresSection.appendChild(genresGrid);
                 container.appendChild(genresSection);
@@ -3189,32 +3006,7 @@ export class UIRenderer {
                 }
             }
 
-            if (data.top_albums && data.top_albums.length > 0) {
-                await this.renderExploreSection(container, 'Trending Albums', data.top_albums, 'album');
-            }
-
-            if (data.top_tracks && data.top_tracks.length > 0) {
-                await this.renderExploreSection(container, 'Trending Tracks', data.top_tracks, 'track');
-            }
-
-            if (data.featured_playlists && data.featured_playlists.length > 0) {
-                await this.renderExploreSection(container, 'Featured Playlists', data.featured_playlists, 'playlist');
-            }
-
-            if (data.sections && data.sections.length > 0) {
-                for (const section of data.sections) {
-                    if (section.items && section.items.length > 0) {
-                        let type = null;
-                        if (section.type === 'ALBUM_LIST') type = 'album';
-                        else if (section.type === 'TRACK_LIST') type = 'track';
-                        else if (section.type === 'PLAYLIST_LIST') type = 'playlist';
-
-                        if (type) {
-                            await this.renderExploreSection(container, section.title, section.items, type);
-                        }
-                    }
-                }
-            }
+            await this.renderExploreSections(container, data);
 
             if (container.children.length === 0) {
                 container.innerHTML = createPlaceholder('No explore content available.');
@@ -3225,984 +3017,10 @@ export class UIRenderer {
         }
     }
 
-    async renderAOTYPage() {
-        const container = document.getElementById('aoty-content');
-        if (!container) return;
-        if (container.children.length > 0) return;
-
-        const TABS = [
-            { id: 'discover', label: 'Discover' },
-            { id: 'releases', label: 'New Releases' },
-            { id: 'musthear', label: 'Must Hear' },
-            { id: 'charts', label: 'Charts' },
-            { id: 'genres', label: 'Genres' },
-            { id: 'songs', label: 'Songs' },
-            { id: 'search', label: 'Search' },
-            { id: 'news', label: 'News' },
-            { id: 'lists', label: 'Critic Lists' },
-            { id: 'shuffle', label: 'Shuffle' },
-        ];
-
-        const pill = (active) =>
-            `padding:0.32rem 0.9rem;border-radius:2rem;border:1px solid ${active ? 'var(--primary)' : 'var(--border)'};background:${active ? 'var(--primary)' : 'transparent'};color:${active ? 'var(--primary-foreground)' : 'var(--muted-foreground)'};cursor:pointer;font-size:0.82rem;font-weight:500;white-space:nowrap;`;
-
-        container.innerHTML = `
-            <div style="font-size:0.72rem;color:var(--muted-foreground);margin-bottom:0.9rem;">
-                Powered by <a href="https://aoty.edideaur.works/" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:none;">aoty-api</a>
-                &nbsp;·&nbsp;
-                <a href="https://ko-fi.com/edideaur" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:none;">consider donating</a>
-            </div>
-            <div style="display:flex;flex-wrap:wrap;gap:0.4rem;margin-bottom:1.5rem;">
-                ${TABS.map(({ id, label }, i) => `<button class="aoty-subnav-btn" data-aoty-tab="${id}" style="${pill(i === 0)}">${label}</button>`).join('')}
-            </div>
-            ${TABS.map(({ id }, i) => `<div id="aoty-view-${id}" class="aoty-view"${i > 0 ? ' style="display:none"' : ''}></div>`).join('')}
-        `;
-
-        const setActive = (activeId) => {
-            for (const btn of container.querySelectorAll('.aoty-subnav-btn')) {
-                const on = btn.dataset.aotyTab === activeId;
-                btn.style.background = on ? 'var(--primary)' : 'transparent';
-                btn.style.color = on ? 'var(--primary-foreground)' : 'var(--muted-foreground)';
-                btn.style.borderColor = on ? 'var(--primary)' : 'var(--border)';
-            }
-            for (const view of container.querySelectorAll('.aoty-view')) {
-                view.style.display = view.id === `aoty-view-${activeId}` ? '' : 'none';
-            }
-        };
-
-        for (const btn of container.querySelectorAll('.aoty-subnav-btn')) {
-            btn.addEventListener('click', async () => {
-                setActive(btn.dataset.aotyTab);
-                await this.loadAOTYTab(btn.dataset.aotyTab);
-            });
-        }
-
-        await this.loadAOTYTab('discover');
-    }
-
-    async loadAOTYTab(tabId) {
-        const view = document.getElementById(`aoty-view-${tabId}`);
-        if (!view || view.dataset.aotyLoaded) return;
-        view.dataset.aotyLoaded = 'true';
-        const handlers = {
-            discover: () => this.renderAOTYDiscover(view),
-            releases: () => this.renderAOTYReleases(view),
-            musthear: () => this.renderAOTYMustHear(view),
-            charts: () => this.renderAOTYCharts(view),
-            genres: () => this.renderAOTYGenres(view),
-            songs: () => this.renderAOTYSongs(view),
-            search: () => this.renderAOTYSearch(view),
-            news: () => this.renderAOTYNews(view),
-            lists: () => this.renderAOTYLists(view),
-            shuffle: () => this.renderAOTYShuffle(view),
-        };
-        if (handlers[tabId]) await handlers[tabId]();
-    }
-
-    async renderAOTYDiscover(container) {
-        container.innerHTML = `<div class="card-grid">${this.createSkeletonCards(12)}</div>`;
-        try {
-            const [discover, singles, underRadar, anticipated] = await Promise.all([
-                fetchAOTY('/discover').catch(() => null),
-                fetchAOTY('/discover/singles').catch(() => null),
-                fetchAOTY('/discover/under-radar').catch(() => null),
-                fetchAOTY('/discover/anticipated').catch(() => null),
-            ]);
-            container.innerHTML = '';
-            updateAOTYMustHearIndex([
-                ...(discover?.albums || []),
-                ...(underRadar?.albums || []),
-                ...(anticipated?.albums || []),
-            ]);
-            if (discover?.albums?.length) this.renderAOTYSection(container, 'Popular Right Now', discover.albums);
-            if (singles?.albums?.length) this.renderAOTYSection(container, 'Popular Singles', singles.albums);
-            if (underRadar?.albums?.length) this.renderAOTYSection(container, 'Under the Radar', underRadar.albums);
-            if (anticipated?.albums?.length)
-                this.renderAOTYSection(container, 'Most Anticipated', anticipated.albums, { isUpcoming: true });
-            if (!container.children.length) container.innerHTML = createPlaceholder('No content available.');
-        } catch (e) {
-            console.error(e);
-            container.innerHTML = createPlaceholder('Failed to load AOTY content.');
-        }
-    }
-
-    async renderAOTYReleases(container) {
-        container.innerHTML = `<div class="card-grid">${this.createSkeletonCards(12)}</div>`;
-        try {
-            const [albums, singles, thisWeek, thisWeekSingles, upcoming] = await Promise.all([
-                fetchAOTY('/releases').catch(() => null),
-                fetchAOTY('/releases/singles').catch(() => null),
-                fetchAOTY('/releases/this-week').catch(() => null),
-                fetchAOTY('/releases/this-week/singles').catch(() => null),
-                fetchAOTY('/upcoming').catch(() => null),
-            ]);
-            container.innerHTML = '';
-            updateAOTYMustHearIndex([...(albums?.albums || []), ...(thisWeek?.albums || [])]);
-            if (thisWeek?.albums?.length) this.renderAOTYSection(container, 'This Week', thisWeek.albums);
-            if (thisWeekSingles?.albums?.length)
-                this.renderAOTYSection(container, 'This Week, Singles', thisWeekSingles.albums);
-            if (albums?.albums?.length) this.renderAOTYSection(container, 'New Albums', albums.albums);
-            if (singles?.albums?.length) this.renderAOTYSection(container, 'New Singles', singles.albums);
-            if (upcoming?.albums?.length)
-                this.renderAOTYSection(container, 'Upcoming', upcoming.albums, { isUpcoming: true });
-            if (!container.children.length) container.innerHTML = createPlaceholder('No new releases.');
-        } catch (e) {
-            console.error(e);
-            container.innerHTML = createPlaceholder('Failed to load releases.');
-        }
-    }
-
-    async renderAOTYMustHear(container) {
-        const currentYear = new Date().getFullYear();
-        // openapi.json only allows 1950s..2020s for `decade`.
-        const currentDecadeStart = Math.min(Math.floor(currentYear / 10) * 10, 2020);
-
-        const DECADES = [];
-        for (let d = currentDecadeStart; d >= 1950; d -= 10) DECADES.push(d);
-
-        const yearsInDecade = (d) => {
-            const end = Math.min(d + 9, currentYear);
-            return Array.from({ length: end - d + 1 }, (_, i) => d + i);
-        };
-
-        const pill = (y, active) =>
-            `<button class="aoty-mh-year-btn" data-year="${y}" style="padding:0.28rem 0.7rem;border-radius:2rem;border:1px solid ${active ? 'var(--primary)' : 'var(--border)'};background:${active ? 'var(--primary)' : 'transparent'};color:${active ? 'var(--primary-foreground)' : 'var(--muted-foreground)'};cursor:pointer;font-size:0.78rem;font-weight:500;">${y}</button>`;
-
-        container.innerHTML = `
-            <div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:1.25rem;flex-wrap:wrap;">
-                <select id="aoty-decade-select" style="padding:0.32rem 0.6rem;border-radius:var(--radius);border:1px solid var(--border);background:var(--background);color:var(--foreground);font-size:0.82rem;cursor:pointer;outline:none;">
-                    ${DECADES.map((d) => `<option value="${d}">${d}s</option>`).join('')}
-                </select>
-                <span style="color:var(--border);user-select:none;font-size:1.1rem;">|</span>
-                <div id="aoty-mh-years" style="display:flex;flex-wrap:wrap;gap:0.35rem;">
-                    ${yearsInDecade(currentDecadeStart)
-                        .map((y) => pill(y, y === currentYear))
-                        .join('')}
-                </div>
-            </div>
-            <div id="aoty-mh-content"></div>
-        `;
-
-        const contentDiv = container.querySelector('#aoty-mh-content');
-        const yearsDiv = container.querySelector('#aoty-mh-years');
-        const decadeSelect = container.querySelector('#aoty-decade-select');
-
-        const loadYear = async (year) => {
-            contentDiv.innerHTML = `<div class="card-grid">${this.createSkeletonCards(12)}</div>`;
-            try {
-                const data = await fetchAOTY(`/must-hear?year=${year}`);
-                contentDiv.innerHTML = '';
-                if (data.albums?.length) {
-                    updateAOTYMustHearIndex(data.albums);
-                    this.renderAOTYSection(contentDiv, `Must Hear ${year}`, data.albums);
-                } else {
-                    contentDiv.innerHTML = createPlaceholder('No must-hear albums found.');
-                }
-            } catch {
-                contentDiv.innerHTML = createPlaceholder('Failed to load must-hear albums.');
-            }
-        };
-
-        const setActiveYear = (btn) => {
-            for (const b of yearsDiv.querySelectorAll('.aoty-mh-year-btn')) {
-                b.style.background = 'transparent';
-                b.style.color = 'var(--muted-foreground)';
-                b.style.borderColor = 'var(--border)';
-            }
-            btn.style.background = 'var(--primary)';
-            btn.style.color = 'var(--primary-foreground)';
-            btn.style.borderColor = 'var(--primary)';
-        };
-
-        const loadDecade = async (d) => {
-            contentDiv.innerHTML = `<div class="card-grid">${this.createSkeletonCards(12)}</div>`;
-            try {
-                const data = await fetchAOTY(`/must-hear?decade=${d}s`);
-                contentDiv.innerHTML = '';
-                if (data.albums?.length) {
-                    updateAOTYMustHearIndex(data.albums);
-                    this.renderAOTYSection(contentDiv, `Must Hear, ${d}s`, data.albums);
-                } else {
-                    contentDiv.innerHTML = createPlaceholder('No must-hear albums found.');
-                }
-            } catch {
-                contentDiv.innerHTML = createPlaceholder('Failed to load must-hear albums.');
-            }
-        };
-
-        const attachYearHandlers = () => {
-            for (const btn of yearsDiv.querySelectorAll('.aoty-mh-year-btn')) {
-                btn.addEventListener('click', async () => {
-                    setActiveYear(btn);
-                    await loadYear(Number(btn.dataset.year));
-                });
-            }
-        };
-
-        attachYearHandlers();
-
-        decadeSelect.addEventListener('change', async () => {
-            const d = Number(decadeSelect.value);
-            yearsDiv.innerHTML = yearsInDecade(d)
-                .map((y) => pill(y, false))
-                .join('');
-            attachYearHandlers();
-            await loadDecade(d);
-        });
-
-        await loadDecade(currentDecadeStart);
-    }
-
-    async renderAOTYNews(container) {
-        const skeletonRow = () => `
-            <div style="display:flex;align-items:center;gap:1rem;padding:0.75rem 0;border-bottom:1px solid var(--border);">
-                <div class="skeleton" style="width:52px;height:52px;border-radius:6px;flex-shrink:0;"></div>
-                <div style="flex:1;"><div class="skeleton" style="height:13px;width:75%;margin-bottom:6px;"></div><div class="skeleton" style="height:11px;width:40%;"></div></div>
-            </div>`;
-        container.innerHTML = `<div>${Array(10).fill(0).map(skeletonRow).join('')}</div>`;
-        try {
-            const data = await fetchAOTY('/news?type=newsworthy');
-            container.innerHTML = '';
-            if (!data.items?.length) {
-                container.innerHTML = createPlaceholder('No news available.');
-                return;
-            }
-            const list = document.createElement('div');
-            for (const item of data.items) {
-                const url = item.url?.startsWith('http') ? item.url : `https://www.albumoftheyear.org${item.url || ''}`;
-                const el = document.createElement('a');
-                el.href = url;
-                el.target = '_blank';
-                el.rel = 'noopener';
-                el.style.cssText =
-                    'display:flex;align-items:center;gap:1rem;padding:0.75rem 0;border-bottom:1px solid var(--border);text-decoration:none;color:inherit;';
-                const img = document.createElement('img');
-                img.crossOrigin = 'anonymous';
-                img.referrerPolicy = 'no-referrer';
-                img.src = aotyCoverUrl(item.image) || 'images/monochrome_logo.svg';
-                img.width = 88;
-                img.height = 56;
-                img.style.cssText =
-                    'width:88px;height:56px;border-radius:6px;object-fit:cover;flex-shrink:0;background:var(--secondary);';
-                img.loading = 'lazy';
-                img.onerror = () => {
-                    img.src = 'images/monochrome_logo.svg';
-                    img.onerror = null;
-                };
-                el.appendChild(img);
-                const info = document.createElement('div');
-                info.style.cssText = 'flex:1;min-width:0;';
-                const t = document.createElement('div');
-                t.style.cssText =
-                    'font-weight:500;font-size:0.875rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-                t.textContent = item.title || '';
-                const m = document.createElement('div');
-                m.style.cssText = 'font-size:0.75rem;color:var(--muted-foreground);margin-top:2px;';
-                m.textContent = [item.source, item.date].filter(Boolean).join(' · ');
-                info.appendChild(t);
-                info.appendChild(m);
-                el.appendChild(info);
-                if (item.likes) {
-                    const lk = document.createElement('div');
-                    lk.style.cssText = 'font-size:0.72rem;color:var(--muted-foreground);flex-shrink:0;';
-                    lk.textContent = `♥ ${item.likes}`;
-                    el.appendChild(lk);
-                }
-                list.appendChild(el);
-            }
-            container.appendChild(list);
-        } catch (e) {
-            console.error(e);
-            container.innerHTML = createPlaceholder('Failed to load news.');
-        }
-    }
-
-    async renderAOTYLists(container) {
-        const currentYear = new Date().getFullYear();
-        const years = Array.from({ length: currentYear - 1970 + 1 }, (_, i) => currentYear - i);
-
-        const yearOptions = years.map((y) => `<option value="${y}">${y}</option>`).join('');
-
-        container.innerHTML = `
-            <div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:1.25rem;">
-                <select id="aoty-lists-year" style="padding:0.3rem 0.6rem;border-radius:6px;border:1px solid var(--border);background:var(--background);color:var(--foreground);font-size:0.85rem;cursor:pointer;">
-                    ${yearOptions}
-                </select>
-            </div>
-            <div id="aoty-lists-content"></div>
-        `;
-
-        const contentDiv = container.querySelector('#aoty-lists-content');
-
-        const skeletonRow = () => `
-            <div style="display:flex;align-items:center;gap:1rem;padding:0.75rem 0;border-bottom:1px solid var(--border);">
-                <div class="skeleton" style="width:44px;height:44px;border-radius:6px;flex-shrink:0;"></div>
-                <div style="flex:1;"><div class="skeleton" style="height:13px;width:70%;margin-bottom:6px;"></div><div class="skeleton" style="height:11px;width:35%;"></div></div>
-            </div>`;
-
-        const loadLists = async (year) => {
-            contentDiv.innerHTML = `<div>${Array(8).fill(0).map(skeletonRow).join('')}</div>`;
-            try {
-                const data = await fetchAOTY(`/lists?year=${year}`);
-                contentDiv.innerHTML = '';
-                if (!data.lists?.length) {
-                    contentDiv.innerHTML = createPlaceholder('No critic lists found.');
-                    return;
-                }
-                const list = document.createElement('div');
-                for (const entry of data.lists) {
-                    const slug = (entry.url || '').split('/').filter(Boolean).pop() || '';
-                    const el = document.createElement('div');
-                    el.style.cssText =
-                        'display:flex;align-items:center;gap:1rem;padding:0.75rem 0;border-bottom:1px solid var(--border);cursor:pointer;';
-                    const thumb = document.createElement('img');
-                    thumb.crossOrigin = 'anonymous';
-                    thumb.referrerPolicy = 'no-referrer';
-                    thumb.src = entry.cover || 'images/monochrome_logo.svg';
-                    thumb.width = 44;
-                    thumb.height = 44;
-                    thumb.loading = 'lazy';
-                    thumb.onerror = () => {
-                        thumb.src = 'images/monochrome_logo.svg';
-                        thumb.onerror = null;
-                    };
-                    thumb.style.cssText =
-                        'width:44px;height:44px;border-radius:6px;object-fit:cover;flex-shrink:0;background:var(--secondary);';
-                    el.appendChild(thumb);
-                    const info = document.createElement('div');
-                    info.style.cssText = 'flex:1;min-width:0;';
-                    const t = document.createElement('div');
-                    t.style.cssText =
-                        'font-weight:500;font-size:0.875rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-                    const displayName = entry.title || entry.publication || '';
-                    t.textContent = displayName;
-                    const p = document.createElement('div');
-                    p.style.cssText = 'font-size:0.75rem;color:var(--muted-foreground);margin-top:2px;';
-                    p.textContent = entry.title ? entry.publication || '' : '';
-                    info.appendChild(t);
-                    info.appendChild(p);
-                    el.appendChild(info);
-                    el.addEventListener('click', () => this.showAOTYListModal(slug, displayName));
-                    list.appendChild(el);
-                }
-                contentDiv.appendChild(list);
-            } catch (e) {
-                console.error(e);
-                contentDiv.innerHTML = createPlaceholder('Failed to load critic lists.');
-            }
-        };
-
-        container.querySelector('#aoty-lists-year').addEventListener('change', async (e) => {
-            await loadLists(e.target.value);
-        });
-
-        await loadLists(currentYear);
-    }
-
-    renderAOTYRankedRows(container, title, items) {
-        if (!items?.length) return;
-        const section = document.createElement('section');
-        section.className = 'content-section';
-        section.innerHTML = `<h2 class="section-title">${escapeHtml(title)}</h2>`;
-        const list = document.createElement('div');
-        for (const item of items) {
-            const rank = aotyRank(item.rank);
-            const artist = item.artist || '';
-            const name = item.album || item.title || '';
-            const url = item.albumUrl || item.url || '';
-            const aotyUrl = url.startsWith('http') ? url : `https://www.albumoftheyear.org${url}`;
-            const score = aotyScore(item.score ?? item.scoreExact ?? item.exactScore);
-            const points = aotyCount(item.points);
-            const badge = score != null ? String(score) : points != null ? `${points} pts` : '';
-            const metaParts = [
-                artist,
-                item.date,
-                ...(item.genres?.slice(0, 2) || []),
-                item.ratingCount != null ? `${item.ratingCount} ratings` : '',
-                item.listsCount != null ? `${item.listsCount} lists` : '',
-                item.album && item.title && item.album !== item.title ? item.title : '',
-            ].filter(Boolean);
-
-            const row = document.createElement('div');
-            row.style.cssText =
-                'display:flex;align-items:center;gap:1rem;padding:0.75rem 0;border-bottom:1px solid var(--border);cursor:pointer;';
-            row.innerHTML = `
-                ${rank ? `<span style="font-size:0.8rem;font-weight:700;color:var(--primary);min-width:2rem;text-align:right;flex-shrink:0;">#${escapeHtml(rank)}</span>` : ''}
-                <img crossorigin="anonymous" referrerpolicy="no-referrer" src="${aotyCoverUrl(item.cover || item.artistImage) || 'images/monochrome_logo.svg'}" width="48" height="48"
-                    style="border-radius:6px;object-fit:cover;flex-shrink:0;background:var(--secondary);"
-                    loading="lazy" onerror="this.src='images/monochrome_logo.svg';this.onerror=null;">
-                <div style="flex:1;min-width:0;">
-                    <div style="font-weight:500;font-size:0.875rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" class="row-title"></div>
-                    <div style="font-size:0.75rem;color:var(--muted-foreground);margin-top:2px;" class="row-meta"></div>
-                </div>
-                ${badge ? `<div style="font-size:0.8rem;font-weight:700;color:var(--primary-foreground);background:var(--primary);padding:2px 7px;border-radius:5px;flex-shrink:0;">${escapeHtml(badge)}</div>` : ''}`;
-            row.querySelector('.row-title').textContent = name;
-            row.querySelector('.row-meta').textContent = metaParts.join(' · ');
-            row.addEventListener('click', async () => {
-                row.style.opacity = '0.5';
-                row.style.pointerEvents = 'none';
-                try {
-                    const found = await this.findAOTYAlbumInLibrary(artist, name);
-                    if (found) navigate(`/album/${found.id}`);
-                    else if (aotyUrl) window.open(aotyUrl, '_blank', 'noopener');
-                } finally {
-                    row.style.opacity = '';
-                    row.style.pointerEvents = '';
-                }
-            });
-            list.appendChild(row);
-        }
-        section.appendChild(list);
-        container.appendChild(section);
-    }
-
-    async renderAOTYCharts(container) {
-        const currentYear = new Date().getFullYear();
-        const years = Array.from({ length: currentYear - 1970 + 1 }, (_, i) => currentYear - i);
-        container.innerHTML = `
-            <div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:1.25rem;">
-                <select id="aoty-charts-year" style="padding:0.3rem 0.6rem;border-radius:6px;border:1px solid var(--border);background:var(--background);color:var(--foreground);font-size:0.85rem;cursor:pointer;">
-                    ${years.map((y) => `<option value="${y}">${y}</option>`).join('')}
-                </select>
-            </div>
-            <div id="aoty-charts-content"></div>
-        `;
-        const contentDiv = container.querySelector('#aoty-charts-content');
-        const loadCharts = async (year) => {
-            contentDiv.innerHTML = `<div class="card-grid">${this.createSkeletonCards(6)}</div>`;
-            try {
-                const [criticAgg, communityAgg, topRated] = await Promise.all([
-                    fetchAOTY(`/list/summary?year=${year}`).catch(() => null),
-                    fetchAOTY(`/year-end?year=${year}`).catch(() => null),
-                    fetchAOTY(`/ratings?period=${year}`).catch(() => null),
-                ]);
-                contentDiv.innerHTML = '';
-                if (criticAgg?.items?.length)
-                    this.renderAOTYRankedRows(
-                        contentDiv,
-                        `Critic Aggregate ${year}${criticAgg.totalLists ? ` · ${criticAgg.totalLists} lists` : ''}`,
-                        criticAgg.items
-                    );
-                if (communityAgg?.items?.length)
-                    this.renderAOTYRankedRows(
-                        contentDiv,
-                        `Community Year-End ${year}${communityAgg.totalLists ? ` · ${communityAgg.totalLists} lists` : ''}`,
-                        communityAgg.items
-                    );
-                if (topRated?.items?.length) this.renderAOTYRankedRows(contentDiv, `Top Rated ${year}`, topRated.items);
-                if (!contentDiv.children.length) contentDiv.innerHTML = createPlaceholder('No chart data found.');
-            } catch (e) {
-                console.error(e);
-                contentDiv.innerHTML = createPlaceholder('Failed to load charts.');
-            }
-        };
-        container.querySelector('#aoty-charts-year').addEventListener('change', (e) => loadCharts(e.target.value));
-        await loadCharts(currentYear);
-    }
-
-    async renderAOTYGenres(container) {
-        container.innerHTML = `<div class="card-grid">${this.createSkeletonCards(12)}</div>`;
-        const loadIndex = async () => {
-            container.innerHTML = `<div class="card-grid">${this.createSkeletonCards(12)}</div>`;
-            try {
-                const data = await fetchAOTY('/genres');
-                container.innerHTML = '';
-                if (!data.genres?.length) {
-                    container.innerHTML = createPlaceholder('No genres found.');
-                    return;
-                }
-                const chips = document.createElement('div');
-                chips.style.cssText = 'display:flex;flex-wrap:wrap;gap:0.4rem;margin-bottom:1.5rem;';
-                for (const g of data.genres) {
-                    const slug = (g.url || '').split('/').filter(Boolean).pop() || '';
-                    if (!slug) continue;
-                    const btn = document.createElement('button');
-                    btn.textContent = g.name || slug;
-                    btn.style.cssText =
-                        'padding:0.32rem 0.9rem;border-radius:2rem;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);cursor:pointer;font-size:0.82rem;font-weight:500;white-space:nowrap;';
-                    btn.addEventListener('click', () => loadGenre(slug, g.name || slug));
-                    chips.appendChild(btn);
-                }
-                container.appendChild(chips);
-                for (const g of data.genres) {
-                    if (g.albums?.length) this.renderAOTYSection(container, g.name || 'Genre', g.albums);
-                }
-                if (!container.children.length) container.innerHTML = createPlaceholder('No genres found.');
-            } catch (e) {
-                console.error(e);
-                container.innerHTML = createPlaceholder('Failed to load genres.');
-            }
-        };
-        const loadGenre = async (slug, name) => {
-            container.innerHTML = `<div class="card-grid">${this.createSkeletonCards(12)}</div>`;
-            try {
-                const data = await fetchAOTY(`/genre?slug=${encodeURIComponent(slug)}`);
-                container.innerHTML = '';
-                const back = document.createElement('button');
-                back.textContent = '← All genres';
-                back.style.cssText =
-                    'padding:0.32rem 0.9rem;border-radius:2rem;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);cursor:pointer;font-size:0.82rem;font-weight:500;margin-bottom:1rem;';
-                back.addEventListener('click', loadIndex);
-                container.appendChild(back);
-                const title = document.createElement('h2');
-                title.className = 'section-title';
-                title.textContent = data.name || name || 'Genre';
-                container.appendChild(title);
-                if (data.childGenres?.length) {
-                    const chips = document.createElement('div');
-                    chips.style.cssText = 'display:flex;flex-wrap:wrap;gap:0.4rem;margin-bottom:1.5rem;';
-                    for (const c of data.childGenres) {
-                        const cSlug = (c.url || '').split('/').filter(Boolean).pop() || '';
-                        if (!cSlug) continue;
-                        const btn = document.createElement('button');
-                        btn.textContent = c.name || cSlug;
-                        btn.style.cssText =
-                            'padding:0.28rem 0.7rem;border-radius:2rem;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);cursor:pointer;font-size:0.78rem;font-weight:500;';
-                        btn.addEventListener('click', () => loadGenre(cSlug, c.name || cSlug));
-                        chips.appendChild(btn);
-                    }
-                    container.appendChild(chips);
-                }
-                for (const s of data.sections || []) {
-                    if (s.albums?.length) this.renderAOTYSection(container, s.title || 'Albums', s.albums);
-                }
-                if (data.items?.length) this.renderAOTYRankedRows(container, 'Top Albums', data.items);
-                if (!container.children.length) container.innerHTML = createPlaceholder('No genre data found.');
-            } catch (e) {
-                console.error(e);
-                container.innerHTML = createPlaceholder('Failed to load genre.');
-            }
-        };
-        await loadIndex();
-    }
-
-    async renderAOTYSongs(container) {
-        const currentYear = new Date().getFullYear();
-        const years = Array.from({ length: currentYear - 1970 + 1 }, (_, i) => currentYear - i);
-        const pill = (active) =>
-            `padding:0.32rem 0.9rem;border-radius:2rem;border:1px solid ${active ? 'var(--primary)' : 'var(--border)'};background:${active ? 'var(--primary)' : 'transparent'};color:${active ? 'var(--primary-foreground)' : 'var(--muted-foreground)'};cursor:pointer;font-size:0.82rem;font-weight:500;white-space:nowrap;`;
-        container.innerHTML = `
-            <div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:1.25rem;flex-wrap:wrap;">
-                <select id="aoty-songs-year" style="padding:0.3rem 0.6rem;border-radius:6px;border:1px solid var(--border);background:var(--background);color:var(--foreground);font-size:0.85rem;cursor:pointer;">
-                    ${years.map((y) => `<option value="${y}">${y}</option>`).join('')}
-                </select>
-                <button class="aoty-songs-mode" data-mode="community" style="${pill(true)}">Community</button>
-                <button class="aoty-songs-mode" data-mode="critics" style="${pill(false)}">Critics</button>
-            </div>
-            <div id="aoty-songs-content"></div>
-        `;
-        const contentDiv = container.querySelector('#aoty-songs-content');
-        let mode = 'community';
-        const setMode = (m) => {
-            mode = m;
-            for (const btn of container.querySelectorAll('.aoty-songs-mode')) {
-                const on = btn.dataset.mode === mode;
-                btn.style.background = on ? 'var(--primary)' : 'transparent';
-                btn.style.color = on ? 'var(--primary-foreground)' : 'var(--muted-foreground)';
-                btn.style.borderColor = on ? 'var(--primary)' : 'var(--border)';
-            }
-        };
-        const loadSongs = async (year) => {
-            contentDiv.innerHTML = `<div class="card-grid">${this.createSkeletonCards(6)}</div>`;
-            try {
-                const data =
-                    mode === 'critics'
-                        ? await fetchAOTY(`/songs/best?year=${year}`)
-                        : await fetchAOTY(`/songs/top?year=${year}`);
-                contentDiv.innerHTML = '';
-                if (data.songs?.length) {
-                    this.renderAOTYRankedRows(
-                        contentDiv,
-                        mode === 'critics' ? `Critics' Best Songs ${year}` : `Community Top Songs ${year}`,
-                        data.songs.map((s) => ({
-                            ...s,
-                            album: s.album || '',
-                            title: s.title || '',
-                        }))
-                    );
-                } else {
-                    contentDiv.innerHTML = createPlaceholder('No songs found.');
-                }
-            } catch (e) {
-                console.error(e);
-                contentDiv.innerHTML = createPlaceholder('Failed to load songs.');
-            }
-        };
-        for (const btn of container.querySelectorAll('.aoty-songs-mode')) {
-            btn.addEventListener('click', async () => {
-                setMode(btn.dataset.mode);
-                await loadSongs(container.querySelector('#aoty-songs-year').value);
-            });
-        }
-        container.querySelector('#aoty-songs-year').addEventListener('change', (e) => loadSongs(e.target.value));
-        await loadSongs(currentYear);
-    }
-
-    async renderAOTYSearch(container) {
-        container.innerHTML = `
-            <form id="aoty-search-form" style="display:flex;gap:0.5rem;margin-bottom:1.25rem;flex-wrap:wrap;">
-                <input id="aoty-search-q" type="search" placeholder="Search AOTY…" autocomplete="off"
-                    style="flex:1;min-width:200px;padding:0.45rem 0.8rem;border-radius:6px;border:1px solid var(--border);background:var(--background);color:var(--foreground);font-size:0.85rem;outline:none;">
-                <select id="aoty-search-scope" style="padding:0.3rem 0.6rem;border-radius:6px;border:1px solid var(--border);background:var(--background);color:var(--foreground);font-size:0.85rem;cursor:pointer;">
-                    <option value="albums">Albums</option>
-                    <option value="artists">Artists</option>
-                    <option value="labels">Labels</option>
-                    <option value="lists">Lists</option>
-                    <option value="news">News</option>
-                    <option value="tags">Tags</option>
-                    <option value="users">Users</option>
-                </select>
-                <button type="submit" style="padding:0.45rem 1.1rem;border-radius:6px;border:1px solid var(--primary);background:var(--primary);color:var(--primary-foreground);font-size:0.85rem;font-weight:600;cursor:pointer;">Search</button>
-            </form>
-            <div id="aoty-search-content"><div style="color:var(--muted-foreground);font-size:0.85rem;">Type above to search albumoftheyear.org.</div></div>
-        `;
-        const contentDiv = container.querySelector('#aoty-search-content');
-        const runSearch = async (q, scope) => {
-            if (!q.trim()) return;
-            contentDiv.innerHTML = `<div class="card-grid">${this.createSkeletonCards(8)}</div>`;
-            try {
-                const data = await fetchAOTY(`/search/${scope}?q=${encodeURIComponent(q.trim())}`);
-                contentDiv.innerHTML = '';
-                if (data.albums?.length) {
-                    updateAOTYMustHearIndex(data.albums);
-                    this.renderAOTYSection(contentDiv, `Albums matching “${q.trim()}”`, data.albums);
-                    return;
-                }
-                const rows =
-                    data.artists ||
-                    data.labels ||
-                    data.lists ||
-                    data.items ||
-                    data.news ||
-                    data.tags ||
-                    data.users ||
-                    [];
-                if (!rows.length) {
-                    contentDiv.innerHTML = createPlaceholder('No results found.');
-                    return;
-                }
-                const section = document.createElement('section');
-                section.className = 'content-section';
-                section.innerHTML = `<h2 class="section-title">Results for “${escapeHtml(q.trim())}”</h2>`;
-                const list = document.createElement('div');
-                for (const r of rows) {
-                    const name = r.name || r.title || r.username || r.tag || '';
-                    const sub = r.publication || r.artist || r.source || r.date || '';
-                    const img = r.image || r.cover || r.artistImage || '';
-                    const url = r.url || '';
-                    const aotyUrl = url.startsWith('http') ? url : `https://www.albumoftheyear.org${url}`;
-                    const el = document.createElement('div');
-                    el.style.cssText =
-                        'display:flex;align-items:center;gap:1rem;padding:0.75rem 0;border-bottom:1px solid var(--border);cursor:pointer;';
-                    el.innerHTML = `
-                        <img crossorigin="anonymous" referrerpolicy="no-referrer" src="${aotyCoverUrl(img) || 'images/monochrome_logo.svg'}" width="44" height="44"
-                            style="width:44px;height:44px;border-radius:6px;object-fit:cover;flex-shrink:0;background:var(--secondary);"
-                            loading="lazy" onerror="this.src='images/monochrome_logo.svg';this.onerror=null;">
-                        <div style="flex:1;min-width:0;">
-                            <div style="font-weight:500;font-size:0.875rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" class="row-title"></div>
-                            <div style="font-size:0.75rem;color:var(--muted-foreground);margin-top:2px;" class="row-meta"></div>
-                        </div>`;
-                    el.querySelector('.row-title').textContent = name;
-                    el.querySelector('.row-meta').textContent = sub;
-                    el.addEventListener('click', () => {
-                        if (scope === 'lists') {
-                            const slug = (url || '').split('/').filter(Boolean).pop() || '';
-                            if (slug) void this.showAOTYListModal(slug, name);
-                            else if (aotyUrl) window.open(aotyUrl, '_blank', 'noopener');
-                        } else if (aotyUrl) {
-                            window.open(aotyUrl, '_blank', 'noopener');
-                        }
-                    });
-                    list.appendChild(el);
-                }
-                section.appendChild(list);
-                contentDiv.appendChild(section);
-            } catch (e) {
-                console.error(e);
-                contentDiv.innerHTML = createPlaceholder('Search failed.');
-            }
-        };
-        container.querySelector('#aoty-search-form').addEventListener('submit', (e) => {
-            e.preventDefault();
-            void runSearch(
-                container.querySelector('#aoty-search-q').value,
-                container.querySelector('#aoty-search-scope').value
-            );
-        });
-    }
-
-    async renderAOTYShuffle(container) {
-        container.innerHTML = `
-            <div style="display:flex;gap:0.5rem;margin-bottom:1.5rem;flex-wrap:wrap;">
-                <button data-shuffle="musthear" style="padding:0.45rem 1.1rem;border-radius:2rem;border:1px solid var(--primary);background:var(--primary);color:var(--primary-foreground);font-size:0.85rem;font-weight:600;cursor:pointer;">Must-hear gem</button>
-                <button data-shuffle="album" style="padding:0.45rem 1.1rem;border-radius:2rem;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);font-size:0.85rem;font-weight:600;cursor:pointer;">Random album</button>
-                <button data-shuffle="song" style="padding:0.45rem 1.1rem;border-radius:2rem;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);font-size:0.85rem;font-weight:600;cursor:pointer;">Random song</button>
-            </div>
-            <div id="aoty-shuffle-content"><div style="color:var(--muted-foreground);font-size:0.85rem;">Feeling lucky? Pull a random pick from AOTY.</div></div>
-        `;
-        const contentDiv = container.querySelector('#aoty-shuffle-content');
-        const surprise = async (kind) => {
-            contentDiv.innerHTML = `<div class="card-grid">${this.createSkeletonCards(4)}</div>`;
-            try {
-                const path =
-                    kind === 'musthear' ? '/random/must-hear' : kind === 'song' ? '/random/song' : '/random/album';
-                // Random endpoints are never cached server-side, skip the client cache too.
-                const data = await fetchAOTY(path, { skipCache: true });
-                const isSong = kind === 'song' || data.song;
-                const pick = data.album || data.song || data;
-                contentDiv.innerHTML = '';
-                if (pick?.title || pick?.album) {
-                    if (isSong) {
-                        this.renderAOTYRankedRows(contentDiv, 'Your random pick', [
-                            { ...pick, album: pick.album || '', title: pick.title || '' },
-                        ]);
-                    } else if (pick.artist && (pick.title || pick.album)) {
-                        const album = { ...pick, title: pick.title || pick.album };
-                        updateAOTYMustHearIndex([album]);
-                        this.renderAOTYSection(contentDiv, 'Your random pick', [album]);
-                    } else {
-                        contentDiv.innerHTML = createPlaceholder('No pick returned.');
-                    }
-                } else {
-                    contentDiv.innerHTML = createPlaceholder('No pick returned.');
-                }
-            } catch (e) {
-                console.error(e);
-                contentDiv.innerHTML = createPlaceholder('Shuffle failed, try again.');
-            }
-        };
-        for (const btn of container.querySelectorAll('[data-shuffle]')) {
-            btn.addEventListener('click', () => surprise(btn.dataset.shuffle));
-        }
-        await surprise('musthear');
-    }
-
-    async showAOTYListModal(slug, listTitle) {
-        const body = document.createElement('div');
-        body.innerHTML = `<div style="display:flex;flex-direction:column;gap:0;">
-            ${Array(10)
-                .fill(0)
-                .map(
-                    () => `
-                <div style="display:flex;align-items:center;gap:1rem;padding:0.75rem 0;border-bottom:1px solid var(--border);">
-                    <div class="skeleton" style="width:2rem;height:1.2rem;border-radius:4px;flex-shrink:0;"></div>
-                    <div class="skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div>
-                    <div style="flex:1;"><div class="skeleton" style="height:13px;width:70%;margin-bottom:6px;"></div><div class="skeleton" style="height:11px;width:40%;"></div></div>
-                </div>`
-                )
-                .join('')}
-        </div>`;
-
-        const { modal } = createModal({ title: listTitle, content: body, className: 'extra-wide' });
-
-        try {
-            const data = await fetchAOTY(`/list/${encodeURIComponent(slug)}`);
-            const items = data.items || [];
-            const modalBody = modal.querySelector('.modal-body');
-            modalBody.innerHTML = '';
-
-            if (!items.length) {
-                modalBody.innerHTML = `<div style="text-align:center;padding:2rem;color:var(--muted-foreground);">No items found.</div>`;
-                return;
-            }
-
-            const list = document.createElement('div');
-            list.style.cssText = 'display:flex;flex-direction:column;gap:0;';
-
-            const scoreTargets = []; // { item, scoreEl }, collected during loop for lazy fetch
-
-            for (const item of items) {
-                const { artist: itemArtist, title: itemTitle, rank: itemRank } = aotyListItemParts(item);
-                const row = document.createElement('div');
-                row.style.cssText =
-                    'display:flex;align-items:center;gap:1rem;padding:0.75rem 0;border-bottom:1px solid var(--border);cursor:pointer;';
-
-                const scoreEl = document.createElement('div');
-                scoreEl.style.cssText =
-                    'font-size:0.8rem;font-weight:700;color:var(--primary-foreground);background:var(--primary);padding:2px 7px;border-radius:5px;flex-shrink:0;display:none;';
-                // Prefer the score already embedded by the API (spec shape); lazy-fetch only as fallback.
-                const embeddedScore = aotyScore(item.score ?? item.scoreExact);
-                if (embeddedScore != null) {
-                    scoreEl.textContent = String(embeddedScore);
-                    scoreEl.style.display = '';
-                }
-
-                row.innerHTML = `
-                    <span style="font-size:0.8rem;font-weight:700;color:var(--primary);min-width:2rem;text-align:right;flex-shrink:0;">#${escapeHtml(itemRank)}</span>
-                    <img crossorigin="anonymous" referrerpolicy="no-referrer" src="${aotyCoverUrl(item.cover) || 'images/monochrome_logo.svg'}" width="48" height="48"
-                        style="border-radius:6px;object-fit:cover;flex-shrink:0;background:var(--secondary);"
-                        loading="lazy" onerror="this.src='images/monochrome_logo.svg';this.onerror=null;">
-                    <div style="flex:1;min-width:0;">
-                        <div style="font-weight:500;font-size:0.875rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" class="row-title"></div>
-                        <div style="font-size:0.75rem;color:var(--muted-foreground);margin-top:2px;" class="row-meta"></div>
-                    </div>`;
-
-                row.querySelector('.row-title').textContent = itemTitle || item.title || '';
-                const metaParts = [itemArtist, item.date, ...(item.genres?.slice(0, 2) || [])].filter(Boolean);
-                row.querySelector('.row-meta').textContent = metaParts.join(' · ');
-                row.appendChild(scoreEl);
-                if (embeddedScore == null) scoreTargets.push({ item, scoreEl });
-
-                const aotyItemUrl = item.url?.startsWith('http')
-                    ? item.url
-                    : `https://www.albumoftheyear.org${item.url || ''}`;
-
-                row.addEventListener('click', async () => {
-                    row.style.opacity = '0.5';
-                    row.style.pointerEvents = 'none';
-                    try {
-                        const found = await this.findAOTYAlbumInLibrary(itemArtist, itemTitle);
-                        if (found) {
-                            modal.remove();
-                            navigate(`/album/${found.id}`);
-                        } else {
-                            window.open(aotyItemUrl, '_blank', 'noopener');
-                        }
-                    } finally {
-                        row.style.opacity = '';
-                        row.style.pointerEvents = '';
-                    }
-                });
-
-                list.appendChild(row);
-            }
-
-            modalBody.appendChild(list);
-
-            // Lazy-load scores via the cheap summary endpoint, /album requires
-            // artist+name per openapi.json, so split the combined list title.
-            // Uses direct element refs collected above, no DOM querying
-            for (const { item, scoreEl } of scoreTargets) {
-                const { artist: lazyArtist, title: lazyTitle } = aotyListItemParts(item);
-                if (!lazyTitle || !lazyArtist) continue;
-                fetchAOTY(
-                    `/album/summary?artist=${encodeURIComponent(lazyArtist)}&name=${encodeURIComponent(lazyTitle)}&minimal=true`
-                )
-                    .then((d) => {
-                        const s = aotyScore(d?.criticScore);
-                        if (s != null) {
-                            scoreEl.textContent = String(s);
-                            scoreEl.style.display = '';
-                        }
-                    })
-                    .catch(() => {});
-            }
-        } catch (e) {
-            console.error(e);
-            modal.querySelector('.modal-body').innerHTML =
-                `<div style="text-align:center;padding:2rem;color:var(--muted-foreground);">Failed to load list.</div>`;
-        }
-    }
-
-    renderAOTYSection(container, title, albums, { isUpcoming = false } = {}) {
-        const section = document.createElement('section');
-        section.className = 'content-section';
-        section.innerHTML = `<h2 class="section-title">${escapeHtml(title)}</h2>`;
-        const grid = document.createElement('div');
-        grid.className = 'card-grid';
-        grid.innerHTML = albums.map((a) => this.createAOTYAlbumCardHTML(a, isUpcoming)).join('');
-        for (const card of grid.querySelectorAll('.aoty-card')) {
-            card.addEventListener('click', () => this.handleAOTYCardClick(card));
-        }
-        section.appendChild(grid);
-        container.appendChild(section);
-    }
-
-    async handleAOTYCardClick(card) {
-        const aotyUrl = card.dataset.aotyUrl;
-        const isUpcoming = card.dataset.aotyUpcoming === 'true';
-
-        if (isUpcoming) {
-            if (aotyUrl) window.open(aotyUrl, '_blank', 'noopener');
-            return;
-        }
-
-        const artist = card.dataset.aotyArtist;
-        const title = card.dataset.aotyTitle;
-
-        card.style.opacity = '0.6';
-        card.style.pointerEvents = 'none';
-        try {
-            const album = await this.findAOTYAlbumInLibrary(artist, title);
-            if (album) {
-                navigate(`/album/${album.id}`);
-            } else if (aotyUrl) {
-                window.open(aotyUrl, '_blank', 'noopener');
-            }
-        } finally {
-            card.style.opacity = '';
-            card.style.pointerEvents = '';
-        }
-    }
-
-    async findAOTYAlbumInLibrary(artist, title) {
-        const normTitle = aotyNorm(title);
-        const normArtist = artist ? aotyNorm(artist) : null;
-        const query = [artist, title].filter(Boolean).join(' ').trim();
-        if (!normTitle) return null;
-        try {
-            const result = await this.api.searchAlbums(query);
-            if (!result?.items?.length) return null;
-            for (const album of result.items) {
-                const aTitle = aotyNorm(album.title);
-                const aArtist = aotyNorm(album.artist?.name || album.artists?.[0]?.name || '');
-                const titleMatch =
-                    aTitle === normTitle ||
-                    (normTitle.length > 2 && (aTitle.includes(normTitle) || normTitle.includes(aTitle)));
-                const artistMatch =
-                    !normArtist ||
-                    aArtist === normArtist ||
-                    aArtist.includes(normArtist) ||
-                    normArtist.includes(aArtist);
-                if (titleMatch && artistMatch) return album;
-            }
-        } catch (e) {
-            console.error('AOTY match:', e);
-        }
-        return null;
-    }
-
-    createAOTYAlbumCardHTML(album, isUpcoming = false) {
-        const title = escapeHtml(album.title || 'Unknown Album');
-        const artist = escapeHtml(album.artist || '');
-        const cover = `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${aotyCoverUrl(album.cover) || 'images/monochrome_logo.svg'}" alt="${title}" class="card-image" loading="lazy" onerror="this.src='images/monochrome_logo.svg'">`;
-
-        const critic = aotyScore(album.criticScore);
-        const user = aotyScore(album.userScore);
-        const scoreParts = [];
-        if (critic != null) scoreParts.push(`${critic} critic`);
-        if (user != null) scoreParts.push(`${user} user`);
-        const scores = scoreParts.join(' · ');
-
-        const subtitleParts = [artist, scores].filter(Boolean);
-        if (album.releaseDate) subtitleParts.push(album.releaseDate);
-        const subtitle = subtitleParts.join(' · ');
-
-        const mustHearBadge = album.mustHear
-            ? `<span style="background:var(--primary);color:var(--primary-foreground);font-size:0.6rem;font-weight:700;padding:2px 5px;border-radius:3px;margin-left:5px;vertical-align:middle;">MUST HEAR</span>`
-            : '';
-
-        const aotyUrl = album.url
-            ? album.url.startsWith('http')
-                ? album.url
-                : `https://www.albumoftheyear.org${album.url}`
-            : '';
-
-        return `
-            <div class="card aoty-card" style="cursor: pointer;"
-                data-aoty-url="${aotyUrl}"
-                data-aoty-artist="${escapeHtml(album.artist || '')}"
-                data-aoty-title="${escapeHtml(album.title || '')}"
-                data-aoty-upcoming="${isUpcoming}">
-                <div class="card-image-wrapper">
-                    ${cover}
-                </div>
-                <div class="card-info">
-                    <h3 class="card-title">${title}${mustHearBadge}</h3>
-                    ${subtitle ? `<p class="card-subtitle">${subtitle}</p>` : ''}
-                </div>
-            </div>
-        `;
+    async renderExploreSections(container, { newAlbums, albums, tracks }) {
+        if (newAlbums?.length) await this.renderExploreSection(container, 'New & Noteworthy', newAlbums, 'album');
+        if (tracks?.length) await this.renderExploreSection(container, 'Trending Tracks', tracks, 'track');
+        if (albums?.length) await this.renderExploreSection(container, 'Trending Albums', albums, 'album');
     }
 
     async renderExploreSection(container, title, items, type) {
@@ -4268,9 +3086,7 @@ export class UIRenderer {
         });
 
         try {
-            const response = await fetch(`https://hot.monochrome.tf/explore/genre/?id=${genreId}`);
-            if (!response.ok) throw new Error('Failed to load genre data');
-            const data = await response.json();
+            const data = await this.api.deezerRecs.explore(Number(genreId));
 
             const header = container.firstElementChild;
             container.innerHTML = '';
@@ -4279,23 +3095,10 @@ export class UIRenderer {
             const contentContainer = document.createElement('div');
             container.appendChild(contentContainer);
 
-            if (data.sections && data.sections.length > 0) {
-                for (const section of data.sections) {
-                    if (section.items && section.items.length > 0) {
-                        let type = null;
-                        if (section.type === 'ALBUM_LIST') type = 'album';
-                        else if (section.type === 'TRACK_LIST') type = 'track';
-                        else if (section.type === 'PLAYLIST_LIST') type = 'playlist';
-
-                        if (type) {
-                            await this.renderExploreSection(contentContainer, section.title, section.items, type);
-                        }
-                    }
-                }
-            }
+            await this.renderExploreSections(contentContainer, data);
 
             if (contentContainer.children.length === 0) {
-                contentContainer.innerHTML = createPlaceholder('No content found for this genre.');
+                contentContainer.innerHTML = createPlaceholder('No content available for this genre.');
             }
         } catch (e) {
             console.error(e);
@@ -4362,7 +3165,7 @@ export class UIRenderer {
             }
 
             try {
-                const seeds = providedSeeds || (await this.getSeeds());
+                const seeds = await (providedSeeds || this.getSeeds());
 
                 const [favorites, playlists, history] = await Promise.all([
                     db.getFavorites('track'),
@@ -4425,10 +3228,9 @@ export class UIRenderer {
             }
 
             try {
-                const seeds = providedSeeds || (await this.getSeeds());
-                const albumSeed = seeds.find((t) => t.album && t.album.id);
-                if (albumSeed) {
-                    const similarAlbums = await this.api.getSimilarAlbums(albumSeed.album.id);
+                const seeds = await (providedSeeds || this.getSeeds());
+                if (seeds.length) {
+                    const similarAlbums = await this.api.getRecommendedAlbumsForTracks(seeds, 16);
                     const filteredAlbums = await this.filterUserContent(similarAlbums, 'album');
 
                     if (filteredAlbums.length > 0) {
@@ -4711,7 +3513,7 @@ export class UIRenderer {
             }
 
             try {
-                const seeds = providedSeeds || (await this.getSeeds());
+                const seeds = await (providedSeeds || this.getSeeds());
                 const artistSeed = seeds.find((t) => (t.artist && t.artist.id) || (t.artists && t.artists.length > 0));
                 const artistId = artistSeed ? artistSeed.artist?.id || artistSeed.artists?.[0]?.id : null;
 
@@ -4814,8 +3616,10 @@ export class UIRenderer {
 
         // First filter out blocked content
         if (type === 'track') {
+            await this.api.enrichTracksWithReleaseInfo(items).catch(() => {});
             items = contentBlockingSettings.filterTracks(items);
         } else if (type === 'album') {
+            await this.api.enrichAlbumsWithReleaseInfo(items).catch(() => {});
             items = contentBlockingSettings.filterAlbums(items);
         } else if (type === 'artist') {
             items = contentBlockingSettings.filterArtists(items);
@@ -4992,14 +3796,12 @@ export class UIRenderer {
         const artistsContainer = document.getElementById('search-artists-container');
         const albumsContainer = document.getElementById('search-albums-container');
         const playlistsContainer = document.getElementById('search-playlists-container');
-        const communityPlaylistsContainer = document.getElementById('search-community-playlists-container');
         const podcastsContainer = document.getElementById('search-podcasts-container');
 
         tracksContainer.innerHTML = this.createSkeletonTracks(8, true);
         artistsContainer.innerHTML = this.createSkeletonCards(6, true);
         albumsContainer.innerHTML = this.createSkeletonCards(6, false);
         playlistsContainer.innerHTML = this.createSkeletonCards(6, false);
-        communityPlaylistsContainer.innerHTML = this.createSkeletonCards(6, false);
         podcastsContainer.innerHTML = this.createSkeletonCards(6, true);
 
         if (this.searchAbortController) {
@@ -5020,11 +3822,7 @@ export class UIRenderer {
             let finalAlbums = (results.albums && results.albums.items) || [];
             let finalPlaylists = (results.playlists && results.playlists.items) || [];
 
-            if (
-                finalArtists.length === 0 &&
-                finalTracks.length > 0 &&
-                !finalTracks.some((track) => track.provider === 'apple')
-            ) {
+            if (finalArtists.length === 0 && finalTracks.length > 0) {
                 const artistMap = new Map();
                 finalTracks.forEach((track) => {
                     if (track.artist && !artistMap.has(track.artist.id)) {
@@ -5041,11 +3839,7 @@ export class UIRenderer {
                 finalArtists = Array.from(artistMap.values());
             }
 
-            if (
-                finalAlbums.length === 0 &&
-                finalTracks.length > 0 &&
-                !finalTracks.some((track) => track.provider === 'apple')
-            ) {
+            if (finalAlbums.length === 0 && finalTracks.length > 0) {
                 const albumMap = new Map();
                 finalTracks.forEach((track) => {
                     if (track.album && !albumMap.has(track.album.id)) {
@@ -5055,9 +3849,9 @@ export class UIRenderer {
                 finalAlbums = Array.from(albumMap.values());
             }
 
-            finalTracks = finalTracks.filter((t) => !_isBlockedCopyright(t.copyright));
-            finalVideos = finalVideos.filter((t) => !_isBlockedCopyright(t.copyright));
-            finalAlbums = finalAlbums.filter((t) => !_isBlockedCopyright(t.copyright));
+            finalTracks = contentBlockingSettings.filterTracks(finalTracks);
+            finalVideos = contentBlockingSettings.filterTracks(finalVideos);
+            finalAlbums = contentBlockingSettings.filterAlbums(finalAlbums);
 
             this._searchState = {
                 query,
@@ -5090,7 +3884,7 @@ export class UIRenderer {
         page.dataset.lazyBound = 'true';
         page.querySelectorAll('.search-tab').forEach((tab) => {
             tab.addEventListener('click', () => {
-                this.renderSearchTab(tab.dataset.tab);
+                void this.renderSearchTab(tab.dataset.tab);
             });
         });
     }
@@ -5111,7 +3905,7 @@ export class UIRenderer {
                             true
                         );
                         const result = await this.api.searchTracks(state.query, fetchOptions);
-                        state.tracks = (result.items || []).filter((t) => !_isBlockedCopyright(t.copyright));
+                        state.tracks = contentBlockingSettings.filterTracks(result.items || []);
                     }
                     await this._renderSearchTracks(state);
                     break;
@@ -5123,7 +3917,7 @@ export class UIRenderer {
                             false
                         );
                         const result = await this.api.searchAlbums(state.query, fetchOptions);
-                        let albums = (result.items || []).filter((a) => !_isBlockedCopyright(a.copyright));
+                        let albums = contentBlockingSettings.filterAlbums(result.items || []);
                         if (albums.length === 0 && state.tracks?.length > 0) {
                             const albumMap = new Map();
                             state.tracks.forEach((track) => {
@@ -5179,9 +3973,6 @@ export class UIRenderer {
                     await this._renderSearchPlaylists(state);
                     break;
                 }
-                case 'community-playlists':
-                    await this._renderSearchCommunityPlaylists(state);
-                    break;
                 case 'podcasts':
                     await this.renderPodcastSearchResults(state.query);
                     break;
@@ -5194,7 +3985,6 @@ export class UIRenderer {
                 albums: 'search-albums-container',
                 artists: 'search-artists-container',
                 playlists: 'search-playlists-container',
-                'community-playlists': 'search-community-playlists-container',
             };
             const container = document.getElementById(containerIds[tabName]);
             if (container) {
@@ -5231,10 +4021,10 @@ export class UIRenderer {
         if (
             !state.artistsEnriched &&
             state.artists.length &&
-            !state.artists.some((artist) => artist.provider === 'apple')
+            !state.artists.some((artist) => artist.provider === 'tracks')
         ) {
             try {
-                state.artists = await this.api.tidalAPI.enrichArtistsWithPicture(state.artists);
+                state.artists = await this.api.catalogAPI.enrichArtistsWithPicture(state.artists);
             } catch (e) {
                 console.warn('Artist enrichment failed:', e);
             }
@@ -5259,25 +4049,6 @@ export class UIRenderer {
             : createPlaceholder('No playlists found.');
         for (const playlist of state.playlists) {
             const el = playlistsContainer.querySelector(`[data-playlist-id="${playlist.uuid}"]`);
-            if (el) {
-                trackDataStore.set(el, playlist);
-                await this.updateLikeState(el, 'playlist', playlist.uuid);
-            }
-        }
-    }
-
-    async _renderSearchCommunityPlaylists(state) {
-        const container = document.getElementById('search-community-playlists-container');
-
-        if (!state.communityPlaylists) {
-            container.innerHTML = this.createSkeletonCards(6, false);
-            state.communityPlaylists = await searchCommunityPlaylists(state.query, state.signal);
-        }
-        container.innerHTML = state.communityPlaylists.length
-            ? state.communityPlaylists.map((playlist) => this.createPlaylistCardHTML(playlist)).join('')
-            : createPlaceholder('No community playlists found.');
-        for (const playlist of state.communityPlaylists) {
-            const el = container.querySelector(`[data-playlist-id="${playlist.uuid}"]`);
             if (el) {
                 trackDataStore.set(el, playlist);
                 await this.updateLikeState(el, 'playlist', playlist.uuid);
@@ -5440,8 +4211,8 @@ export class UIRenderer {
         imageEl.style.backgroundColor = 'var(--muted)';
         metaEl.innerHTML = '<div class="skeleton" style="height: 16px; width: 200px; max-width: 80%;"></div>';
         prodEl.innerHTML = '<div class="skeleton" style="height: 16px; width: 200px; max-width: 80%;"></div>';
-        rateCriticsEl.innerHTML = '<div class="skeleton" style="height: 16px; width: 200px; max-width: 80%;"></div>';
-        rateUsersEl.innerHTML = '<div class="skeleton" style="height: 16px; width: 200px; max-width: 80%;"></div>';
+        rateCriticsEl.textContent = '';
+        rateUsersEl.textContent = '';
         tracklistContainer.innerHTML = `
             <div class="track-list-header">
                 <span style="width: 40px; text-align: center;">#</span>
@@ -5456,7 +4227,10 @@ export class UIRenderer {
             const { album, tracks } = await this.api.getAlbum(albumId, provider);
             this.currentAlbumId = albumId;
 
-            if (_isBlockedCopyright(album.copyright)) {
+            if (
+                contentBlockingSettings.shouldHideAlbum(album) ||
+                (tracks.length > 0 && tracks.every((track) => contentBlockingSettings.shouldHideTrack(track)))
+            ) {
                 imageEl.src = '';
                 imageEl.style.backgroundColor = 'transparent';
                 titleEl.textContent = '';
@@ -5473,33 +4247,6 @@ export class UIRenderer {
             }
 
             const videoCoverUrl = album.videoCoverUrl || null;
-
-            if (!videoCoverUrl && tracks.length > 0) {
-                const firstTrack = tracks[0];
-                this.api.getVideoArtwork(firstTrack.title, getTrackArtists(firstTrack)).then(async (result) => {
-                    if (result && this.currentPage === 'album' && this.currentAlbumId === albumId) {
-                        const url = result.videoUrl || result.hlsUrl;
-                        if (!url) return;
-                        album.videoCoverUrl = url;
-                        const currentImageEl = document.getElementById('album-detail-image');
-                        if (currentImageEl && currentImageEl.tagName !== 'VIDEO') {
-                            const video = document.createElement('video');
-                            video.autoplay = true;
-                            video.loop = true;
-                            video.muted = true;
-                            video.playsInline = true;
-                            video.preload = 'auto';
-                            video.className = currentImageEl.className;
-                            video.id = currentImageEl.id;
-                            video.style.opacity = '1';
-                            video.poster = currentImageEl.src;
-
-                            await this.setupHlsVideo(video, result, currentImageEl);
-                            currentImageEl.replaceWith(video);
-                        }
-                    }
-                });
-            }
 
             const coverUrl = videoCoverUrl || this.api.getCoverUrl(album.cover);
 
@@ -5569,109 +4316,6 @@ export class UIRenderer {
             prodEl.innerHTML =
                 `By <a href="/artist/${album.artist.id}">${album.artist.name}</a>` +
                 (firstCopyright ? ` • ${firstCopyright}` : '');
-
-            fetchAOTY(`/album?artist=${encodeURIComponent(album.artist.name)}&name=${encodeURIComponent(album.title)}`)
-                .then((data) => {
-                    const aotyUrl = data.url
-                        ? data.url.startsWith('http')
-                            ? data.url
-                            : `https://www.albumoftheyear.org${data.url}`
-                        : null;
-
-                    // Must Hear badge (from cached index built by the AOTY tab)
-                    if (checkAOTYMustHear(album.artist.name, album.title)) {
-                        const badge = document.createElement('span');
-                        badge.textContent = 'MUST HEAR';
-                        badge.style.cssText =
-                            'background:var(--primary);color:var(--primary-foreground);font-size:0.6rem;font-weight:700;padding:3px 8px;border-radius:3px;margin-left:10px;vertical-align:middle;letter-spacing:0.05em;cursor:pointer;';
-                        badge.title = 'View Must Hear albums on AOTY';
-                        badge.addEventListener('click', (e) => {
-                            e.stopPropagation();
-                            navigate('/');
-                            setTimeout(() => {
-                                document.querySelector('.home-tab[data-tab="aoty"]')?.click();
-                                setTimeout(() => {
-                                    document.querySelector('.aoty-subnav-btn[data-aoty-tab="musthear"]')?.click();
-                                }, 80);
-                            }, 80);
-                        });
-                        titleEl.appendChild(badge);
-                    }
-
-                    // Label, append to producer line
-                    if (data.label) {
-                        const labelUrl = data.labelUrl
-                            ? data.labelUrl.startsWith('http')
-                                ? data.labelUrl
-                                : `https://www.albumoftheyear.org${data.labelUrl}`
-                            : null;
-                        const labelLink = labelUrl
-                            ? `<a href="${labelUrl}" target="_blank" rel="noopener">${escapeHtml(data.label)}</a>`
-                            : escapeHtml(data.label);
-                        prodEl.innerHTML += ` · ${labelLink}`;
-                    }
-
-                    // Critic score, spec: integer|null, live: "82" | "NR" | null
-                    const critScore = aotyScore(data.criticScore);
-                    const critCount = aotyCount(data.criticCount);
-                    const reviews = data.reviews || [];
-                    if (critScore == null) {
-                        rateCriticsEl.innerHTML = `<span style="color:var(--muted-foreground);">Critic Score: NR</span>`;
-                    } else {
-                        rateCriticsEl.innerHTML = `<a href="javascript:void(0)" style="color:var(--muted-foreground);cursor:pointer;">Critic Score: ${critScore}${critCount != null ? ` · <span style="text-decoration:underline;">${critCount} reviews</span>` : ''}</a>`;
-                        rateCriticsEl.querySelector('a').onclick = () => {
-                            const con = document.createElement('div');
-                            con.style.cssText = 'display:flex;flex-direction:column;gap:1.5rem;';
-                            if (reviews.length === 0) {
-                                con.innerHTML =
-                                    '<div style="text-align:center;padding:2rem;color:var(--muted-foreground);">No reviews found.</div>';
-                            }
-                            for (const review of reviews) {
-                                const reviewdiv = document.createElement('div');
-                                reviewdiv.style.cssText =
-                                    'display:flex;gap:1rem;padding-bottom:1rem;border-bottom:1px solid var(--border);';
-                                const publication = decodeHtml(review.publication || 'Unknown Publication');
-                                const author = decodeHtml(review.author || '');
-                                const quote = decodeHtml(review.text || 'No review text available.');
-                                reviewdiv.innerHTML = `
-                                <img crossorigin="anonymous" src="${review.image || ''}" width="50" height="50" style="border-radius:8px;object-fit:cover;background:var(--highlight);flex-shrink:0;"
-                                     onerror="this.src='images/monochrome_logo.svg';this.onerror=null;" loading="lazy" referrerpolicy="no-referrer">
-                                <div style="flex:1;">
-                                    <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:0.25rem;">
-                                        <div class="pub-name" style="font-weight:600;color:var(--foreground);"></div>
-                                        <div style="font-weight:bold;color:var(--primary-foreground);background:var(--primary);padding:2px 10px;border-radius:6px;font-size:0.85rem;">${aotyScore(review.score) ?? ''}</div>
-                                    </div>
-                                    <div class="author-name" style="font-size:0.8rem;color:var(--muted-foreground);margin-bottom:0.5rem;"></div>
-                                    <div class="quote-text" style="font-size:0.95rem;line-height:1.5;color:var(--muted-foreground);font-style:italic;"></div>
-                                </div>`;
-                                reviewdiv.querySelector('.pub-name').textContent = publication;
-                                if (author) reviewdiv.querySelector('.author-name').textContent = `By ${author}`;
-                                else reviewdiv.querySelector('.author-name').remove();
-                                reviewdiv.querySelector('.quote-text').textContent = `"${quote}"`;
-                                con.appendChild(reviewdiv);
-                            }
-                            createModal({
-                                title: `Critic Reviews · ${critScore}`,
-                                content: con,
-                                className: 'extra-wide',
-                            });
-                        };
-                    }
-
-                    // User score, spec: integer|null, live: "80" | "NR" | null
-                    const userScore = aotyScore(data.userScore);
-                    const userCount = aotyCount(data.userCount);
-                    if (userScore == null) {
-                        rateUsersEl.innerHTML = `<span style="color:var(--muted-foreground);">User Score: NR</span>`;
-                    } else {
-                        const userLink = aotyUrl ? `href="${aotyUrl}" target="_blank" rel="noopener"` : '';
-                        rateUsersEl.innerHTML = `<a ${userLink} style="color:var(--muted-foreground);">User Score: <span style="text-decoration:underline;">${userScore}</span>${userCount != null ? ` · ${userCount} ratings` : ''}</a>`;
-                    }
-                })
-                .catch(() => {
-                    rateCriticsEl.innerHTML = `<span style="color:var(--muted-foreground);">Unable to fetch critic score</span>`;
-                    rateUsersEl.innerHTML = `<span style="color:var(--muted-foreground);">Unable to fetch user score</span>`;
-                });
 
             tracklistContainer.innerHTML = `
                 <div class="track-list-header">
@@ -6063,14 +4707,18 @@ export class UIRenderer {
                     // Add remove buttons and enable reordering ONLY IF OWNED
                     if (ownedPlaylist) {
                         const trackItems = container.querySelectorAll('.track-item');
-                        trackItems.forEach((item, index) => {
+                        trackItems.forEach((item) => {
+                            // Resolve the row's own track instead of indexing the
+                            // playlist, since filtered-out rows shift positions.
+                            const track = trackDataStore.get(item);
+                            if (!track) return;
                             const actionsDiv = item.querySelector('.track-item-actions');
                             const removeBtn = document.createElement('button');
                             removeBtn.className = 'track-action-btn remove-from-playlist-btn';
                             removeBtn.title = 'Remove from playlist';
                             removeBtn.innerHTML = SVG_BIN(20);
-                            removeBtn.dataset.trackId = currentTracks[index].id;
-                            removeBtn.dataset.type = currentTracks[index].type || 'track';
+                            removeBtn.dataset.trackId = track.id;
+                            removeBtn.dataset.type = track.type || 'track';
 
                             const menuBtn = actionsDiv.querySelector('.track-menu-btn');
                             actionsDiv.insertBefore(removeBtn, menuBtn);
@@ -6235,7 +4883,7 @@ export class UIRenderer {
                     deleteBtn.style.display = 'none';
                 }
 
-                // Hide recommended songs section for tidal playlists
+                // Hide recommended songs section for legacy playlists
                 const recommendedSection = document.getElementById('playlist-section-recommended');
                 if (recommendedSection) {
                     recommendedSection.style.display = 'none';
@@ -6427,34 +5075,38 @@ export class UIRenderer {
         }
     }
 
+    _blankArtistPage() {
+        const nameEl = document.getElementById('artist-detail-name');
+        const metaEl = document.getElementById('artist-detail-meta');
+        const imageEl = document.getElementById('artist-detail-image');
+        if (nameEl) nameEl.textContent = '';
+        if (metaEl) metaEl.textContent = '';
+        if (imageEl) {
+            imageEl.src = '';
+            imageEl.style.backgroundColor = 'var(--muted)';
+        }
+        [
+            'artist-detail-bio',
+            'artist-detail-tracks',
+            'artist-detail-albums',
+            'artist-detail-eps',
+            'artist-detail-similar',
+            'artist-detail-in-library',
+        ].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) el.innerHTML = '';
+        });
+        ['artist-section-eps', 'artist-section-similar', 'artist-section-in-library'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) el.style.display = 'none';
+        });
+    }
+
     async renderArtistPage(artistId, provider = null) {
         if (contentBlockingSettings?.isHardcodedBlockedArtist(artistId)) {
             await this.showPage('artist');
             this.currentArtistId = artistId;
-            const nameEl = document.getElementById('artist-detail-name');
-            const metaEl = document.getElementById('artist-detail-meta');
-            const imageEl = document.getElementById('artist-detail-image');
-            if (nameEl) nameEl.textContent = '';
-            if (metaEl) metaEl.textContent = '';
-            if (imageEl) {
-                imageEl.src = '';
-                imageEl.style.backgroundColor = 'var(--muted)';
-            }
-            [
-                'artist-detail-bio',
-                'artist-detail-tracks',
-                'artist-detail-albums',
-                'artist-detail-eps',
-                'artist-detail-similar',
-                'artist-detail-in-library',
-            ].forEach((id) => {
-                const el = document.getElementById(id);
-                if (el) el.innerHTML = '';
-            });
-            ['artist-section-eps', 'artist-section-similar', 'artist-section-in-library'].forEach((id) => {
-                const el = document.getElementById(id);
-                if (el) el.style.display = 'none';
-            });
+            this._blankArtistPage();
             return;
         }
         await this.showPage('artist');
@@ -6612,7 +5264,7 @@ export class UIRenderer {
                             e.preventDefault();
                             e.stopPropagation();
                         }
-                        modal.remove();
+                        removeModal(modal);
                     };
 
                     modal.querySelector('.modal-overlay').onclick = close;
@@ -6629,7 +5281,7 @@ export class UIRenderer {
                                 e.stopPropagation();
                                 const { type, id } = link.dataset;
                                 if (type && id) {
-                                    modal.remove();
+                                    removeModal(modal);
                                     navigate(`/${type}/t/${id}`);
                                 }
                             }
@@ -6753,13 +5405,13 @@ export class UIRenderer {
 
             this.api.getArtistSocials(artist.name).then((links) => {
                 if (socialsEl && links.length > 0) {
-                    socialsEl.innerHTML = links.map((link) => this.createSocialLinkHTML(link)).join('');
+                    socialsEl.innerHTML = renderSocialLinksHTML(links);
                 }
             });
 
-            artist.tracks = artist.tracks.filter((t) => !_isBlockedCopyright(t.copyright));
-            artist.albums = artist.albums.filter((t) => !_isBlockedCopyright(t.copyright));
-            if (artist.eps) artist.eps = artist.eps.filter((t) => !_isBlockedCopyright(t.copyright));
+            artist.tracks = contentBlockingSettings.filterTracks(artist.tracks);
+            artist.albums = contentBlockingSettings.filterAlbums(artist.albums);
+            if (artist.eps) artist.eps = contentBlockingSettings.filterAlbums(artist.eps);
 
             await this.renderListWithTracks(tracksContainer, artist.tracks, true);
 
@@ -7155,40 +5807,6 @@ export class UIRenderer {
         }
     }
 
-    createSocialLinkHTML(link) {
-        const url = link.url;
-
-        if (url.includes('tidal.com')) return '';
-
-        let icon = SVG_GLOBE(24);
-        let title = 'Website';
-
-        if (url.includes('twitter.com') || url.includes('x.com')) {
-            icon = SVG_TWITTER(24);
-            title = 'Twitter';
-        } else if (url.includes('instagram.com')) {
-            icon = SVG_INSTAGRAM(24);
-            title = 'Instagram';
-        } else if (url.includes('facebook.com')) {
-            icon = SVG_FACEBOOK(24);
-            title = 'Facebook';
-        } else if (url.includes('youtube.com')) {
-            icon = SVG_YOUTUBE(24);
-            title = 'YouTube';
-        } else if (url.includes('spotify.com') || url.includes('open.spotify.com')) {
-            icon = SVG_LINK(24);
-            title = 'Spotify';
-        } else if (url.includes('soundcloud.com')) {
-            icon = SVG_SOUNDCLOUD(24);
-            title = 'SoundCloud';
-        } else if (url.includes('apple.com')) {
-            icon = SVG_APPLE(24);
-            title = 'Apple Music';
-        }
-
-        return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="social-link" title="${title}">${icon}</a>`;
-    }
-
     async renderRecentPage() {
         await this.showPage('recent');
         const container = document.getElementById('recent-tracks-container');
@@ -7509,9 +6127,12 @@ export class UIRenderer {
         let trackItems = Array.from(container.querySelectorAll('.track-item'));
 
         trackItems.forEach((item, index) => {
-            // Re-bind data to cloned elements
-            if (tracks[index]) {
-                trackDataStore.set(item, tracks[index]);
+            // Re-bind data to cloned elements. Use the source list index baked
+            // into the row, because skipped (blocked) rows shift DOM positions.
+            const sourceIndex = Number.parseInt(item.dataset.trackIndex, 10);
+            const sourceTrack = Number.isNaN(sourceIndex) ? tracks[index] : tracks[sourceIndex];
+            if (sourceTrack) {
+                trackDataStore.set(item, sourceTrack);
             }
             item.draggable = true;
             item.dataset.index = index;
@@ -7556,15 +6177,25 @@ export class UIRenderer {
             if (!draggedElement) return;
 
             try {
-                // Get new order from DOM
+                // Get new order from DOM using stable source indices, so rows
+                // skipped as blocked do not shift the mapping.
                 const newTrackItems = Array.from(container.querySelectorAll('.track-item'));
+                const usedIndices = new Set();
                 const newTracks = newTrackItems.map((item) => {
-                    const originalIndex = parseInt(item.dataset.index);
-                    return tracks[originalIndex];
+                    const sourceIndex = Number.parseInt(item.dataset.trackIndex, 10);
+                    usedIndices.add(sourceIndex);
+                    return tracks[sourceIndex];
+                });
+
+                // Keep tracks that were not rendered (blocked) instead of
+                // silently dropping them from the playlist.
+                tracks.forEach((track, index) => {
+                    if (!usedIndices.has(index)) newTracks.push(track);
                 });
 
                 newTrackItems.forEach((item, index) => {
                     item.dataset.index = index;
+                    item.dataset.trackIndex = index;
                 });
 
                 tracks.splice(0, tracks.length, ...newTracks);
@@ -7758,7 +6389,7 @@ export class UIRenderer {
             track = await this.api.getTrackMetadata(trackId);
             this.currentTrackPageId = track.id;
 
-            if (_isBlockedCopyright(track.copyright)) {
+            if (contentBlockingSettings.shouldHideTrack(track)) {
                 document.getElementById('page-track').innerHTML =
                     '<p style="padding: 2rem; color: var(--muted-foreground);">This content is unavailable due to a DMCA notice.</p>';
                 return;
@@ -7766,49 +6397,16 @@ export class UIRenderer {
 
             let videoCoverUrl = track.videoUrl || track.videoCoverUrl || track.album?.videoCoverUrl || null;
 
-            if (!videoCoverUrl && (track.album || track.type === 'video')) {
-                const fetchArtwork = () => {
-                    this.api.getVideoArtwork(track.title, getTrackArtists(track)).then(async (result) => {
-                        if (result && this.currentPage === 'track' && this.currentTrackPageId === track.id) {
-                            const url = result.videoUrl || result.hlsUrl;
-                            if (!url) return;
-                            track.album = track.album || {};
-                            track.album.videoCoverUrl = url;
-                            const currentImageEl = document.getElementById('track-detail-image');
-                            if (currentImageEl && currentImageEl.tagName !== 'VIDEO') {
-                                const video = document.createElement('video');
-                                video.autoplay = true;
-                                video.loop = true;
-                                video.muted = true;
-                                video.playsInline = true;
-                                video.preload = 'auto';
-                                video.className = currentImageEl.className;
-                                video.id = currentImageEl.id;
-                                video.style.opacity = '1';
-                                video.poster = currentImageEl.src;
-
-                                await this.setupHlsVideo(video, result, currentImageEl);
-                                currentImageEl.replaceWith(video);
-                            }
+            if (!videoCoverUrl && track.type === 'video') {
+                this.api
+                    .getVideoStreamUrl(track.id)
+                    .then(async (url) => {
+                        if (url) {
+                            track.videoUrl = url;
+                            await this.renderTrackPage(trackId, provider);
                         }
-                    });
-                };
-
-                if (track.type === 'video') {
-                    this.api
-                        .getVideoStreamUrl(track.id)
-                        .then(async (url) => {
-                            if (url) {
-                                track.videoUrl = url;
-                                await this.renderTrackPage(trackId, provider);
-                            } else {
-                                fetchArtwork();
-                            }
-                        })
-                        .catch(fetchArtwork);
-                } else {
-                    fetchArtwork();
-                }
+                    })
+                    .catch(() => {});
             }
 
             const coverUrl = videoCoverUrl || this.api.getCoverUrl(track.image || track.cover || track.album?.cover);
@@ -8059,7 +6657,11 @@ export class UIRenderer {
         const title = escapeHtml(podcast.title || 'Unknown Podcast');
         const author = escapeHtml(podcast.author || '');
         const image = podcast.image || '';
-        const description = escapeHtml((podcast.description || '').substring(0, 120));
+        const plainDescription = new DOMParser()
+            .parseFromString(podcast.description || '', 'text/html')
+            .body.textContent.replace(/\s+/g, ' ')
+            .trim();
+        const description = escapeHtml(plainDescription.substring(0, 120));
         const episodeCount = podcast.episodeCount || 0;
 
         return `
@@ -8073,7 +6675,7 @@ export class UIRenderer {
                 <div class="card-info">
                     <h3 class="card-title">${title}</h3>
                     <p class="card-subtitle">${author}</p>
-                    <p class="card-description">${description}${podcast.description?.length > 120 ? '...' : ''}</p>
+                    <p class="card-description">${description}${plainDescription.length > 120 ? '...' : ''}</p>
                     <span class="card-meta">${episodeCount} episodes</span>
                 </div>
             </div>

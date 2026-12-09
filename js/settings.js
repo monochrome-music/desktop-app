@@ -9,7 +9,6 @@ import {
     disableBlurEffectsSettings,
     dynamicColorSettings,
     cardSettings,
-    artistBannerSettings,
     waveformSettings,
     silenceRemovalSettings,
     crossfadeSettings,
@@ -24,6 +23,7 @@ import {
     playlistSettings,
     equalizerSettings,
     listenBrainzSettings,
+    sonosphereSettings,
     malojaSettings,
     libreFmSettings,
     homePageSettings,
@@ -36,17 +36,10 @@ import {
     pwaUpdateSettings,
     contentBlockingSettings,
     musicProviderSettings,
-    deezerFallbackSettings,
-    gaplessPlaybackSettings,
     analyticsSettings,
     modalSettings,
-    preferDolbyAtmosSettings,
-    nativeOsAtmosSettings,
     binauralDspSettings,
     fullscreenCoverNoRoundSettings,
-    fullscreenCoverVanillaTiltSettings,
-    fullscreenCoverTiltDistanceSettings,
-    fullscreenCoverTiltSpeedSettings,
     devModeSettings,
     serverDisruptionSettings,
 } from './storage.js';
@@ -59,7 +52,6 @@ import { authManager } from './accounts/auth.js';
 import { syncManager } from './accounts/pocketbase.js';
 import { containerFormats, customFormats } from './ffmpegFormats.ts';
 import { BulkDownloadMethod, modernSettings } from './ModernSettings.js';
-import { canBrowserStreamAtmosQuality } from './platform-detection.js';
 
 async function getButterchurnPresets(...args) {
     const butterchurnModule = await import('./visualizers/butterchurn.js');
@@ -515,6 +507,119 @@ export async function initializeSettings(scrobbler, player, api, ui) {
     }
 
     // ========================================
+    // Sonosphere Settings
+    // ========================================
+    const sonoConnectBtn = document.getElementById('sonosphere-connect-btn');
+    const sonoStatus = document.getElementById('sonosphere-status');
+    const sonoToggle = document.getElementById('sonosphere-toggle');
+    const sonoToggleSetting = document.getElementById('sonosphere-toggle-setting');
+    const sonoLoveToggle = document.getElementById('sonosphere-love-toggle');
+    const sonoLoveSetting = document.getElementById('sonosphere-love-setting');
+
+    function updateSonosphereUI() {
+        // Use the stored session (not isAuthenticated) so turning scrobbling off
+        // doesn't make the account look disconnected.
+        const sono = scrobbler.sonosphere;
+        if (sono.sessionKey) {
+            sonoStatus.textContent = `Connected as ${sono.username}`;
+            sonoConnectBtn.textContent = 'Disconnect';
+            sonoConnectBtn.classList.add('danger');
+            sonoToggleSetting.style.display = 'flex';
+            sonoLoveSetting.style.display = 'flex';
+            sonoToggle.checked = sonosphereSettings.isEnabled();
+            sonoLoveToggle.checked = sonosphereSettings.shouldLoveOnLike();
+        } else {
+            sonoStatus.textContent = 'Connect your Sonosphere account to scrobble tracks';
+            sonoConnectBtn.textContent = 'Connect Sonosphere';
+            sonoConnectBtn.classList.remove('danger');
+            sonoToggleSetting.style.display = 'none';
+            sonoLoveSetting.style.display = 'none';
+        }
+    }
+
+    if (sonoConnectBtn) {
+        updateSonosphereUI();
+
+        sonoConnectBtn.addEventListener('click', async () => {
+            const sono = scrobbler.sonosphere;
+
+            if (sono.sessionKey) {
+                if (confirm('Disconnect from Sonosphere?')) {
+                    sono.disconnect();
+                    updateSonosphereUI();
+                }
+                return;
+            }
+
+            // Open synchronously within the click to avoid popup blockers
+            const authWindow = window.open('', '_blank');
+
+            const resetButton = () => {
+                sonoConnectBtn.textContent = 'Connect Sonosphere';
+                sonoConnectBtn.disabled = false;
+            };
+
+            sonoConnectBtn.disabled = true;
+            sonoConnectBtn.textContent = 'Opening Sonosphere...';
+
+            try {
+                const { token, url } = await sono.getAuthUrl();
+
+                if (!authWindow) {
+                    alert('Popup blocked! Please allow popups.');
+                    resetButton();
+                    return;
+                }
+                authWindow.location.href = url;
+
+                sonoConnectBtn.textContent = 'Waiting for authorization...';
+
+                let attempts = 0;
+                const maxAttempts = 60; // 2 minutes
+
+                const checkAuth = setInterval(async () => {
+                    attempts++;
+
+                    if (attempts > maxAttempts) {
+                        clearInterval(checkAuth);
+                        resetButton();
+                        if (!authWindow.closed) authWindow.close();
+                        alert('Authorization timed out. Please try again.');
+                        return;
+                    }
+
+                    try {
+                        const result = await sono.completeAuthentication(token);
+                        if (result.success) {
+                            clearInterval(checkAuth);
+                            if (!authWindow.closed) authWindow.close();
+                            sonosphereSettings.setEnabled(true);
+                            sonoConnectBtn.disabled = false;
+                            updateSonosphereUI();
+                            alert(`Successfully connected to Sonosphere as ${result.username}!`);
+                        }
+                    } catch {
+                        // Not authorized yet
+                    }
+                }, 2000);
+            } catch (error) {
+                console.error('Sonosphere connection failed:', error);
+                alert('Failed to connect to Sonosphere: ' + error.message);
+                resetButton();
+                if (authWindow && !authWindow.closed) authWindow.close();
+            }
+        });
+
+        sonoToggle?.addEventListener('change', (e) => {
+            sonosphereSettings.setEnabled(e.target.checked);
+        });
+
+        sonoLoveToggle?.addEventListener('change', (e) => {
+            sonosphereSettings.setLoveOnLike(e.target.checked);
+        });
+    }
+
+    // ========================================
     // ListenBrainz Settings
     // ========================================
     const lbToggle = document.getElementById('listenbrainz-enabled-toggle');
@@ -845,98 +950,16 @@ export async function initializeSettings(scrobbler, player, api, ui) {
         });
     }
 
-    const deezerFallbackToggle = document.getElementById('deezer-fallback-toggle');
-    if (deezerFallbackToggle) {
-        deezerFallbackToggle.checked = deezerFallbackSettings.isEnabled();
-        deezerFallbackToggle.addEventListener('change', (e) => {
-            deezerFallbackSettings.setEnabled(e.target.checked);
-        });
-    }
-
-    const deezerApiBaseUrlInput = document.getElementById('deezer-fallback-api-base-url');
-    if (deezerApiBaseUrlInput) {
-        deezerApiBaseUrlInput.value = deezerFallbackSettings.getApiBaseUrl();
-        deezerApiBaseUrlInput.addEventListener('change', (e) => {
-            deezerFallbackSettings.setApiBaseUrl(e.target.value.trim());
-        });
-    }
-
     // Streaming Quality setting
     const streamingQualitySetting = document.getElementById('streaming-quality-setting');
     if (streamingQualitySetting) {
-        const storedAdaptiveQuality = localStorage.getItem('adaptive-playback-quality') || 'auto';
-        const savedAdaptiveQuality =
-            storedAdaptiveQuality === 'DOLBY_ATMOS' ? 'DOLBY_ATMOS_EAC3_HIGH' : storedAdaptiveQuality;
-        if (storedAdaptiveQuality !== savedAdaptiveQuality) {
-            localStorage.setItem('adaptive-playback-quality', savedAdaptiveQuality);
-            localStorage.setItem('playback-quality', savedAdaptiveQuality);
-        }
-
-        // Map the stored auto state to the dropdown, or if it doesn't match an option, use the playback-quality value
-        const optionExists = Array.from(streamingQualitySetting.options).some(
-            (opt) => opt.value === savedAdaptiveQuality
-        );
-        streamingQualitySetting.value = optionExists
-            ? savedAdaptiveQuality
-            : localStorage.getItem('playback-quality') || 'auto';
-
-        // Apply initially
-        if (player.forceQuality) player.forceQuality(streamingQualitySetting.value);
-        const apiQuality = streamingQualitySetting.value === 'auto' ? 'HI_RES_LOSSLESS' : streamingQualitySetting.value;
-        player.setQuality(localStorage.getItem('playback-quality') || apiQuality);
-
-        const sourcesDescription = document.getElementById('streaming-quality-sources');
-        const atmosWarning = document.getElementById('atmos-streaming-warning');
-        const atmosWarningText = document.getElementById('atmos-streaming-warning-text');
-        const updateStreamingQualityDetails = () => {
-            const option = streamingQualitySetting.selectedOptions?.[0];
-            if (sourcesDescription) {
-                sourcesDescription.textContent = option?.dataset.sources
-                    ? `Supported sources: ${option.dataset.sources}`
-                    : 'Default playback quality for streams';
-            }
-
-            const isAc4 = streamingQualitySetting.value.startsWith('DOLBY_ATMOS_AC4_');
-            const isEac3 = streamingQualitySetting.value.startsWith('DOLBY_ATMOS_EAC3_');
-            const supported = canBrowserStreamAtmosQuality(streamingQualitySetting.value);
-            const showWarning = isAc4 || (isEac3 && !supported);
-            if (atmosWarning) atmosWarning.style.display = showWarning ? '' : 'none';
-            if (showWarning && atmosWarningText) {
-                atmosWarningText.textContent = supported
-                    ? 'AC-4 streaming support is experimental and may still fail in this browser. AC-4 downloads remain available.'
-                    : `This browser does not report ${isAc4 ? 'AC-4' : 'E-AC-3'} playback support, so this quality cannot be streamed here. You can still use it for downloads.`;
-            }
-        };
-        updateStreamingQualityDetails();
+        localStorage.removeItem('adaptive-playback-quality');
+        streamingQualitySetting.value = player.quality;
+        if (streamingQualitySetting.value !== player.quality) streamingQualitySetting.value = 'LOSSLESS';
 
         streamingQualitySetting.addEventListener('change', (e) => {
-            const val = e.target.value;
-
-            // Set adaptive DASH quality
-            localStorage.setItem('adaptive-playback-quality', val);
-            if (player.forceQuality) player.forceQuality(val);
-
-            // Set fallback API quality
-            const newApiQuality = val === 'auto' ? 'HI_RES_LOSSLESS' : val;
-            player.setQuality(newApiQuality);
-            localStorage.setItem('playback-quality', newApiQuality);
-            updateStreamingQualityDetails();
-        });
-    }
-
-    const preferDolbyAtmosToggle = document.getElementById('prefer-dolby-atmos-toggle');
-    if (preferDolbyAtmosToggle) {
-        preferDolbyAtmosToggle.checked = preferDolbyAtmosSettings.isEnabled();
-        preferDolbyAtmosToggle.addEventListener('change', (e) => {
-            preferDolbyAtmosSettings.setEnabled(e.target.checked);
-        });
-    }
-
-    const nativeOsAtmosToggle = document.getElementById('native-os-atmos-toggle');
-    if (nativeOsAtmosToggle) {
-        nativeOsAtmosToggle.checked = nativeOsAtmosSettings.isEnabled();
-        nativeOsAtmosToggle.addEventListener('change', (e) => {
-            nativeOsAtmosSettings.setEnabled(e.target.checked);
+            player.setQuality(e.target.value);
+            localStorage.setItem('playback-quality', e.target.value);
         });
     }
 
@@ -945,11 +968,6 @@ export async function initializeSettings(scrobbler, player, api, ui) {
     if (downloadQualitySetting) {
         // Assign categories to the static (native) options already in the HTML
         const staticCategories = {
-            DOLBY_ATMOS_EAC3_HIGH: 'Immersive',
-            DOLBY_ATMOS_EAC3_LOW: 'Immersive',
-            DOLBY_ATMOS_AC4_HIGH: 'Immersive',
-            DOLBY_ATMOS_AC4_LOW: 'Immersive',
-            HI_RES_LOSSLESS: 'Lossless',
             LOSSLESS: 'Lossless',
             HIGH: 'AAC',
             LOW: 'AAC',
@@ -983,9 +1001,9 @@ export async function initializeSettings(scrobbler, player, api, ui) {
             const m = text.match(/(\d+)\s*kbps/i);
             return m ? parseInt(m[1], 10) : Infinity;
         };
-        const categoryOrder = ['Immersive', 'Lossless', 'AAC', 'MP3', 'OGG', 'Opus'];
+        const categoryOrder = ['Lossless', 'AAC', 'MP3', 'OGG', 'Opus'];
         allOptions.sort((a, b) => {
-            if (a.category === b.category && (a.category === 'Immersive' || a.category === 'Lossless')) return 0;
+            if (a.category === b.category && a.category === 'Lossless') return 0;
             const ai = categoryOrder.indexOf(a.category);
             const bi = categoryOrder.indexOf(b.category);
             const categoryDiff = (ai === -1 ? categoryOrder.length : ai) - (bi === -1 ? categoryOrder.length : bi);
@@ -1041,7 +1059,7 @@ export async function initializeSettings(scrobbler, player, api, ui) {
     function updateLosslessContainerVisibility() {
         if (!losslessContainerSettingItem) return;
         const quality = downloadQualitySettings.getQuality();
-        const isLossless = quality === 'LOSSLESS' || quality === 'HI_RES_LOSSLESS';
+        const isLossless = quality === 'LOSSLESS';
         losslessContainerSettingItem.style.display = isLossless ? '' : 'none';
     }
 
@@ -1251,14 +1269,6 @@ export async function initializeSettings(scrobbler, player, api, ui) {
         });
     }
 
-    const gaplessPlaybackToggle = document.getElementById('gapless-playback-toggle');
-    if (gaplessPlaybackToggle) {
-        gaplessPlaybackToggle.checked = gaplessPlaybackSettings.isEnabled();
-        gaplessPlaybackToggle.addEventListener('change', (e) => {
-            gaplessPlaybackSettings.setEnabled(e.target.checked);
-        });
-    }
-
     // ReplayGain Settings
     const replayGainMode = document.getElementById('replay-gain-mode');
     if (replayGainMode) {
@@ -1295,7 +1305,6 @@ export async function initializeSettings(scrobbler, player, api, ui) {
     // ========================================
     const binauralToggle = document.getElementById('binaural-dsp-toggle');
     const binauralContainer = document.getElementById('binaural-dsp-container');
-    const binauralAutoSpatialToggle = document.getElementById('binaural-auto-spatial-toggle');
     const binauralCrossfeedToggle = document.getElementById('binaural-crossfeed-toggle');
     const binauralCrossfeedLevel = document.getElementById('binaural-crossfeed-level');
     const crossfeedLevelRow = document.getElementById('crossfeed-level-row');
@@ -1314,13 +1323,6 @@ export async function initializeSettings(scrobbler, player, api, ui) {
             const enabled = e.target.checked;
             binauralContainer.style.display = enabled ? 'block' : 'none';
             await audioContextManager.toggleBinaural(enabled);
-        });
-    }
-
-    if (binauralAutoSpatialToggle) {
-        binauralAutoSpatialToggle.checked = binauralDspSettings.getAutoEnableForSpatial();
-        binauralAutoSpatialToggle.addEventListener('change', (e) => {
-            binauralDspSettings.setAutoEnableForSpatial(e.target.checked);
         });
     }
 
@@ -5829,15 +5831,6 @@ export async function initializeSettings(scrobbler, player, api, ui) {
         });
     }
 
-    // Artist Banners Toggle
-    const artistBannersToggle = document.getElementById('artist-banners-toggle');
-    if (artistBannersToggle) {
-        artistBannersToggle.checked = artistBannerSettings.isEnabled();
-        artistBannersToggle.addEventListener('change', (e) => {
-            artistBannerSettings.setEnabled(e.target.checked);
-        });
-    }
-
     // Compact Album Toggle
     const compactAlbumToggle = document.getElementById('compact-album-toggle');
     if (compactAlbumToggle) {
@@ -5916,36 +5909,6 @@ export async function initializeSettings(scrobbler, player, api, ui) {
         });
     }
 
-    // Fullscreen Cover Vanilla Tilt Toggle
-    const fullscreenCoverVanillaTiltToggle = document.getElementById('fullscreen-cover-vanilla-tilt-toggle');
-    if (fullscreenCoverVanillaTiltToggle) {
-        fullscreenCoverVanillaTiltToggle.checked = fullscreenCoverVanillaTiltSettings.isEnabled();
-        fullscreenCoverVanillaTiltToggle.addEventListener('change', (e) => {
-            fullscreenCoverVanillaTiltSettings.setEnabled(e.target.checked);
-            window.dispatchEvent(new CustomEvent('fullscreen-cover-settings-changed'));
-        });
-    }
-
-    // Fullscreen Cover Tilt Distance
-    const fullscreenCoverTiltDistanceSlider = document.getElementById('fullscreen-cover-tilt-distance');
-    if (fullscreenCoverTiltDistanceSlider) {
-        fullscreenCoverTiltDistanceSlider.value = fullscreenCoverTiltDistanceSettings.getValue();
-        fullscreenCoverTiltDistanceSlider.addEventListener('input', (e) => {
-            fullscreenCoverTiltDistanceSettings.setValue(parseInt(e.target.value));
-            window.dispatchEvent(new CustomEvent('fullscreen-cover-settings-changed'));
-        });
-    }
-
-    // Fullscreen Cover Tilt Speed
-    const fullscreenCoverTiltSpeedSlider = document.getElementById('fullscreen-cover-tilt-speed');
-    if (fullscreenCoverTiltSpeedSlider) {
-        fullscreenCoverTiltSpeedSlider.value = fullscreenCoverTiltSpeedSettings.getValue();
-        fullscreenCoverTiltSpeedSlider.addEventListener('input', (e) => {
-            fullscreenCoverTiltSpeedSettings.setValue(parseInt(e.target.value));
-            window.dispatchEvent(new CustomEvent('fullscreen-cover-settings-changed'));
-        });
-    }
-
     // Waveform Toggle
     const waveformToggle = document.getElementById('waveform-toggle');
     if (waveformToggle) {
@@ -5974,15 +5937,6 @@ export async function initializeSettings(scrobbler, player, api, ui) {
             crossfadeSettings.setEnabled(e.target.checked);
             if (crossfadeDuration) crossfadeDuration.disabled = !e.target.checked;
             if (e.target.checked) {
-                const candidate = player.getNextCrossfadeCandidate?.();
-                const cachedStreamInfo = candidate ? player.preloadCache?.get(candidate.track.id) : null;
-                if (
-                    cachedStreamInfo &&
-                    player.isCrossfadeShakaStream?.(cachedStreamInfo) &&
-                    !cachedStreamInfo.crossfadeShakaPlayer
-                ) {
-                    player.preloadCache.delete(candidate.track.id);
-                }
                 player.preloadNextTracks?.();
                 void player.checkPreloadConditions?.();
             }
@@ -6054,6 +6008,7 @@ export async function initializeSettings(scrobbler, player, api, ui) {
     const visualizerModeSetting = document.getElementById('visualizer-mode-setting');
     const visualizerSmartIntensitySetting = document.getElementById('visualizer-smart-intensity-setting');
     const visualizerSensitivitySetting = document.getElementById('visualizer-sensitivity-setting');
+    const visualizerDimmingSetting = document.getElementById('visualizer-dimming-setting');
     const visualizerPresetSetting = document.getElementById('visualizer-preset-setting');
     const visualizerPresetSelect = document.getElementById('visualizer-preset-select');
 
@@ -6123,6 +6078,7 @@ export async function initializeSettings(scrobbler, player, api, ui) {
         if (visualizerModeSetting) visualizerModeSetting.style.display = display;
         if (visualizerSmartIntensitySetting) visualizerSmartIntensitySetting.style.display = display;
         if (visualizerSensitivitySetting) visualizerSensitivitySetting.style.display = display;
+        if (visualizerDimmingSetting) visualizerDimmingSetting.style.display = display;
         if (visualizerPresetSetting) visualizerPresetSetting.style.display = display;
 
         // Also update Butterchurn specific visibility

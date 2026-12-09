@@ -3,9 +3,9 @@ import './sentry.js';
 import discordSvg from '../images/discord.svg?svg&size=22';
 import googleSvg from '../images/google.svg?svg&size=22';
 import githubSvg from '../images/github.svg?svg&size=22';
-import { isIos, isSafari } from './platform-detection.js';
 import { hapticLight } from './haptics.js';
 import { MusicAPI } from './music-api.js';
+import { initPrefetch } from './prefetch.js';
 import {
     apiSettings,
     themeManager,
@@ -13,6 +13,7 @@ import {
     fullscreenCoverClickSettings,
     downloadQualitySettings,
     sidebarSettings,
+    sidebarSectionSettings,
     pwaUpdateSettings,
     modalSettings,
     keyboardShortcuts,
@@ -34,17 +35,10 @@ import { registerSW } from 'virtual:pwa-register';
 import { openEditProfile } from './profile.js';
 import { ThemeStore } from './themeStore.js';
 import './commandPalette.js';
+import { initModals } from './modal.js';
 import { initTracker } from './tracker.js';
 import { initAnalytics } from './analytics.js';
-import {
-    parseCSV,
-    parseJSPF,
-    parseXSPF,
-    parseXML,
-    parseM3U,
-    parseDynamicCSV,
-    importToLibrary,
-} from './playlist-importer.js';
+import { parseJSPF, parseXSPF, parseXML, parseM3U, parseDynamicCSV, importToLibrary } from './playlist-importer.js';
 import { generateFullCSV, generateFullJSON } from './playlist-generator.js';
 import { modernSettings } from './ModernSettings.js';
 import {
@@ -56,7 +50,38 @@ import {
     SVG_CLOSE,
     SVG_RESET,
 } from './icons.js';
-import { HiFiClient } from './HiFi.js';
+
+// Any cover image that fails to load falls back to the logo once (covers set from JS have no inline onerror).
+document.addEventListener(
+    'error',
+    (e) => {
+        const img = e.target;
+        if (!(img instanceof HTMLImageElement) || img.dataset.coverFallback) return;
+        if (!/cover|card-image|artwork/i.test(img.className)) return;
+        img.dataset.coverFallback = '1';
+        img.removeAttribute('srcset');
+        img.src = '/images/monochrome_logo.svg';
+    },
+    true
+);
+
+document.addEventListener(
+    'animationstart',
+    (e) => {
+        if (!/spin|skeleton|shimmer|progress-loading|pulse/.test(e.animationName)) return;
+        for (const anim of e.target.getAnimations()) {
+            if (
+                anim instanceof CSSAnimation &&
+                anim.animationName === e.animationName &&
+                anim.playState === 'running' &&
+                anim.effect?.getTiming().iterations === Infinity
+            ) {
+                anim.startTime = 0;
+            }
+        }
+    },
+    true
+);
 
 // Capture real iOS state before spoofing (needed for background audio)
 if (typeof window !== 'undefined') {
@@ -112,7 +137,7 @@ async function fetchcontributors() {
     if (contributorsLoaded) return;
     contributorsLoaded = true;
     try {
-        const response = await fetch('https://tracks.monochrome.st/contributors');
+        const response = await fetch('https://search-api.monochrome.st/default/contributors');
         if (!response.ok) {
             contributorsLoaded = false;
             return;
@@ -142,7 +167,7 @@ async function fetchcontributors() {
         data.forEach((user) => {
             const userDIV = document.createElement('div');
             userDIV.innerHTML = `
-            <a href="${user.html_url}" target="_blank">
+            <a href="https://github.com/${encodeURIComponent(user.login)}" target="_blank" rel="noopener">
             <img crossorigin="anonymous" referrerpolicy="no-referrer" src="${user.avatar_url}&s=50" alt="${user.login}" width="50" height="50" style="border-radius: 50%;" loading="lazy">
             <span>${user.login}</span>
             <span class="contrib">Contributions: ${user.contributions}</span>
@@ -270,7 +295,7 @@ function initializeKeyboardShortcuts(player, _audioPlayer) {
 
 async function closeFullscreenOverlay() {
     if (UIRenderer.instance?.dismissFullscreenCover) {
-        await UIRenderer.instance.dismissFullscreenCover({ animate: false });
+        await UIRenderer.instance.dismissFullscreenCover();
         return;
     }
 
@@ -291,7 +316,7 @@ function showOfflineNotification() {
     document.body.appendChild(notification);
 
     setTimeout(() => {
-        notification.style.animation = 'slide-out 0.3s ease forwards';
+        notification.style.animation = 'slide-out 0.2s cubic-bezier(0.23, 1, 0.32, 1) forwards';
         setTimeout(() => notification.remove(), 300);
     }, 5000);
 }
@@ -299,7 +324,7 @@ function showOfflineNotification() {
 function hideOfflineNotification() {
     const notification = document.querySelector('.offline-notification');
     if (notification) {
-        notification.style.animation = 'slide-out 0.3s ease forwards';
+        notification.style.animation = 'slide-out 0.2s cubic-bezier(0.23, 1, 0.32, 1) forwards';
         setTimeout(() => notification.remove(), 300);
     }
 }
@@ -358,6 +383,7 @@ async function uploadCoverImage(file) {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
+    initModals();
     await modernSettings.waitPending();
 
     // Request persistent storage to reduce risk of browser wiping data on updates or cleanup
@@ -369,7 +395,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     if (import.meta.env.DEV) {
         window.monochrome = {
-            HiFiClient,
             LyricsManager,
             MusicAPI,
             Player,
@@ -402,32 +427,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     new ThemeStore();
 
-    try {
-        await HiFiClient.initialize({
-            storage: [
-                localStorage,
-                ...(import.meta.env.DEV
-                    ? [
-                          {
-                              setItem: (key, value) => console.debug(`HiFiClient storage set: ${key} = ${value}`),
-                              removeItem: (key) => console.debug(`HiFiClient storage remove: ${key}`),
-                          },
-                      ]
-                    : []),
-            ],
-            token: localStorage.getItem('hifi_token') || undefined,
-            tokenExpiry: parseInt(localStorage.getItem('hifi_token_expiry') || '0'),
-        });
-    } catch (err) {
-        console.error('Failed to initialize HiFiClient:', err);
-    }
-
     await MusicAPI.initialize(apiSettings);
 
     const audioPlayer = document.getElementById('audio-player');
 
-    // i love ios and macos!!!! webkit fucking SUCKS BULLSHIT sorry ios/macos heads yall getting lossless only playback
-    const storedQuality = localStorage.getItem('playback-quality') || 'HI_RES_LOSSLESS';
+    const storedQuality = localStorage.getItem('playback-quality') || 'LOSSLESS';
     const currentQuality = normalizeQualityToken(storedQuality) || storedQuality;
     if (currentQuality !== storedQuality) localStorage.setItem('playback-quality', currentQuality);
     await Player.initialize(audioPlayer, MusicAPI.instance, currentQuality);
@@ -436,6 +440,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     initTracker().catch(console.error);
 
     await UIRenderer.initialize(MusicAPI.instance, Player.instance);
+    initPrefetch(MusicAPI.instance);
 
     /**
      * Scans the configured local media folder and refreshes `window.localFilesCache`.
@@ -551,6 +556,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     const scrobbler = new MultiScrobbler();
     window.monochromeScrobbler = scrobbler;
 
+    try {
+        sidebarSectionSettings.applySidebarVisibility();
+    } catch {}
     const lyricsManager = await LyricsManager.initialize(MusicAPI.instance);
     UIRenderer.instance.lyricsManager = lyricsManager;
 
@@ -735,10 +743,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             // Update tab styles
             document.querySelectorAll('.import-tab').forEach((t) => {
                 t.classList.remove('active');
-                t.style.opacity = '0.7';
             });
             tab.classList.add('active');
-            tab.style.opacity = '1';
 
             // Show/hide panels
             document.getElementById('csv-import-panel').style.display = importType === 'csv' ? 'block' : 'none';
@@ -758,68 +764,33 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
     const spotifyBtn = document.getElementById('csv-spotify-btn');
     const appleBtn = document.getElementById('csv-apple-btn');
-    const ytmBtn = document.getElementById('csv-ytm-btn');
     const spotifyGuide = document.getElementById('csv-spotify-guide');
     const appleGuide = document.getElementById('csv-apple-guide');
-    const ytmGuide = document.getElementById('csv-ytm-guide');
     const inputContainer = document.getElementById('csv-input-container');
 
-    if (spotifyBtn && appleBtn && ytmBtn) {
+    if (spotifyBtn && appleBtn) {
         spotifyBtn.addEventListener('click', () => {
             spotifyBtn.classList.remove('btn-secondary');
             spotifyBtn.classList.add('btn-primary');
-            spotifyBtn.style.opacity = '1';
 
             appleBtn.classList.remove('btn-primary');
             appleBtn.classList.add('btn-secondary');
-            appleBtn.style.opacity = '0.7';
-
-            ytmBtn.classList.remove('btn-primary');
-            ytmBtn.classList.add('btn-secondary');
-            ytmBtn.style.opacity = '0.7';
 
             spotifyGuide.style.display = 'block';
             appleGuide.style.display = 'none';
-            ytmGuide.style.display = 'none';
             inputContainer.style.display = 'block';
         });
 
         appleBtn.addEventListener('click', () => {
             appleBtn.classList.remove('btn-secondary');
             appleBtn.classList.add('btn-primary');
-            appleBtn.style.opacity = '1';
 
             spotifyBtn.classList.remove('btn-primary');
             spotifyBtn.classList.add('btn-secondary');
-            spotifyBtn.style.opacity = '0.7';
-
-            ytmBtn.classList.remove('btn-primary');
-            ytmBtn.classList.add('btn-secondary');
-            ytmBtn.style.opacity = '0.7';
 
             appleGuide.style.display = 'block';
             spotifyGuide.style.display = 'none';
-            ytmGuide.style.display = 'none';
             inputContainer.style.display = 'block';
-        });
-
-        ytmBtn.addEventListener('click', () => {
-            ytmBtn.classList.remove('btn-secondary');
-            ytmBtn.classList.add('btn-primary');
-            ytmBtn.style.opacity = '1';
-
-            spotifyBtn.classList.remove('btn-primary');
-            spotifyBtn.classList.add('btn-secondary');
-            spotifyBtn.style.opacity = '0.7';
-
-            appleBtn.classList.remove('btn-primary');
-            appleBtn.classList.add('btn-secondary');
-            appleBtn.style.opacity = '0.7';
-
-            ytmGuide.style.display = 'block';
-            spotifyGuide.style.display = 'none';
-            appleGuide.style.display = 'none';
-            inputContainer.style.display = 'none';
         });
     }
 
@@ -831,10 +802,30 @@ document.addEventListener('DOMContentLoaded', async () => {
     const coverUploadStatus = document.getElementById('playlist-cover-upload-status');
     const coverUploadText = document.getElementById('playlist-cover-upload-text');
 
-    let useUrlInput = false;
+    const coverPreview = document.getElementById('playlist-cover-preview');
+    const refreshCoverPreview = () => {
+        if (!coverPreview || !coverUrlInput) return;
+        const url = coverUrlInput.value.trim();
+        if (url) {
+            coverPreview.src = url;
+        } else {
+            coverPreview.removeAttribute('src');
+        }
+        coverUploadBtn?.classList.toggle('has-cover', !!url);
+    };
+    coverPreview?.addEventListener('error', () => {
+        coverPreview.removeAttribute('src');
+        coverUploadBtn?.classList.remove('has-cover');
+    });
+    coverUrlInput?.addEventListener('input', refreshCoverPreview);
+    const playlistModalEl = document.getElementById('playlist-modal');
+    if (playlistModalEl) {
+        new MutationObserver(() => {
+            if (playlistModalEl.classList.contains('active')) refreshCoverPreview();
+        }).observe(playlistModalEl, { attributes: true, attributeFilter: ['class'] });
+    }
 
     coverUploadBtn?.addEventListener('click', () => {
-        if (useUrlInput) return;
         coverFileInput?.click();
     });
 
@@ -856,6 +847,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         try {
             const publicUrl = await uploadCoverImage(file);
             coverUrlInput.value = publicUrl;
+            refreshCoverPreview();
             coverUploadText.textContent = 'Done!';
             coverUploadText.style.color = 'var(--success)';
 
@@ -872,20 +864,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     coverToggleUrlBtn?.addEventListener('click', () => {
-        useUrlInput = !useUrlInput;
-        if (useUrlInput) {
-            coverUploadBtn.style.flex = '0 0 auto';
-            coverUploadBtn.style.display = 'none';
-            coverUrlInput.style.display = 'block';
-            coverToggleUrlBtn.textContent = 'Upload';
-            coverToggleUrlBtn.title = 'Switch to file upload';
-        } else {
-            coverUploadBtn.style.flex = '1';
-            coverUploadBtn.style.display = 'flex';
-            coverUrlInput.style.display = 'none';
-            coverToggleUrlBtn.textContent = 'or URL';
-            coverToggleUrlBtn.title = 'Switch to URL input';
-        }
+        const show = coverUrlInput.style.display === 'none';
+        coverUrlInput.style.display = show ? 'block' : 'none';
+        coverToggleUrlBtn.textContent = show ? 'Hide URL' : 'Paste URL';
+        coverToggleUrlBtn.title = show ? 'Hide URL input' : 'Use an image URL';
+        if (show) coverUrlInput.focus();
     });
 
     document.getElementById('nav-back')?.addEventListener('click', () => {
@@ -1184,8 +1167,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             modal.dataset.editingId = '';
             document.getElementById('import-section').style.display = 'block';
             document.getElementById('csv-file-input').value = '';
-            document.getElementById('ytm-url-input').value = '';
-            document.getElementById('ytm-status').textContent = '';
             document.getElementById('jspf-file-input').value = '';
             document.getElementById('xspf-file-input').value = '';
             document.getElementById('xml-file-input').value = '';
@@ -1213,13 +1194,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             const coverUploadStatus = document.getElementById('playlist-cover-upload-status');
             const coverToggleUrlBtn = document.getElementById('playlist-cover-toggle-url-btn');
             if (coverUploadBtn) {
-                coverUploadBtn.style.flex = '1';
                 coverUploadBtn.style.display = 'flex';
             }
             if (coverUrlInput) coverUrlInput.style.display = 'none';
             if (coverUploadStatus) coverUploadStatus.style.display = 'none';
             if (coverToggleUrlBtn) {
-                coverToggleUrlBtn.textContent = 'or URL';
+                coverToggleUrlBtn.textContent = 'Paste URL';
                 coverToggleUrlBtn.title = 'Switch to URL input';
             }
 
@@ -1336,7 +1316,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const importOptions = { strictArtistMatch: true, strictAlbumMatch: isStrictAlbumMatch };
 
                     let tracks = [];
-                    let importSource = 'manual';
                     let cover = document.getElementById('playlist-cover-input').value.trim();
 
                     // Helper function for import progress
@@ -1357,100 +1336,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                         };
                     };
 
-                    const isYTMActive = document.getElementById('csv-ytm-btn')?.classList.contains('btn-primary');
-                    const ytmUrlInput = document.getElementById('ytm-url-input');
-
-                    if (isYTMActive && ytmUrlInput.value.trim()) {
-                        importSource = 'ytm_import';
-                        const url = ytmUrlInput.value.trim();
-                        const playlistId = url.split('list=')[1]?.split('&')[0];
-
-                        const workerUrl = `https://ytmimport.samidy.workers.dev?playlistId=${playlistId}`;
-
-                        if (!playlistId) {
-                            alert("Invalid URL. Make sure it has 'list=' in it.");
-                            return;
-                        }
-
-                        const {
-                            progressElement,
-                            progressFill,
-                            progressCurrent,
-                            progressTotal,
-                            currentTrackElement,
-                            currentArtistElement,
-                        } = setupProgressElements();
-
-                        try {
-                            progressElement.style.display = 'block';
-                            progressFill.style.width = '0%';
-                            progressCurrent.textContent = '0';
-                            currentTrackElement.textContent = 'Fetching from YouTube...';
-                            if (currentArtistElement) currentArtistElement.textContent = '';
-
-                            const response = await fetch(workerUrl);
-                            const songs = await response.json();
-
-                            if (songs.error) throw new Error(songs.error);
-
-                            currentTrackElement.textContent = `Processing ${songs.length} songs...`;
-
-                            const headers = 'Title,Artist,URL\n';
-                            const csvText =
-                                headers +
-                                songs
-                                    .map(
-                                        (s) =>
-                                            `"${s.title.replace(/"/g, '""')}","${s.artist.replace(/"/g, '""')}","${s.url}"`
-                                    )
-                                    .join('\n');
-
-                            const totalTracks = songs.length;
-                            progressTotal.textContent = totalTracks.toString();
-
-                            const result = await parseCSV(
-                                csvText,
-                                MusicAPI.instance,
-                                (progress) => {
-                                    const percentage = totalTracks > 0 ? (progress.current / totalTracks) * 100 : 0;
-                                    progressFill.style.width = `${Math.min(percentage, 100)}%`;
-                                    progressCurrent.textContent = progress.current.toString();
-                                    currentTrackElement.textContent = progress.currentTrack;
-                                    if (currentArtistElement)
-                                        currentArtistElement.textContent = progress.currentArtist || '';
-                                },
-                                importOptions
-                            );
-
-                            tracks = result.tracks;
-                            const missingTracks = result.missingTracks;
-
-                            if (tracks.length === 0) {
-                                alert('No valid tracks found in the YouTube playlist!');
-                                progressElement.style.display = 'none';
-                                return;
-                            }
-
-                            console.log(`Imported ${tracks.length} tracks from YouTube`);
-
-                            if (missingTracks.length > 0) {
-                                setTimeout(() => {
-                                    showMissingTracksNotification(missingTracks, name || 'Untitled');
-                                }, 500);
-                            }
-                        } catch (err) {
-                            console.error('YTM Import Error:', err);
-                            alert(`Error importing from YouTube: ${err.message}`);
-                            progressElement.style.display = 'none';
-                            return;
-                        } finally {
-                            setTimeout(() => {
-                                progressElement.style.display = 'none';
-                            }, 1000);
-                        }
-                    } else if (jspfFileInput.files.length > 0) {
+                    if (jspfFileInput.files.length > 0) {
                         // Import from JSPF
-                        importSource = 'jspf_import';
                         const file = jspfFileInput.files[0];
                         const {
                             progressElement,
@@ -1641,7 +1528,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                         }
                     } else if (xspfFileInput.files.length > 0) {
                         // Import from XSPF
-                        importSource = 'xspf_import';
                         const file = xspfFileInput.files[0];
                         const {
                             progressElement,
@@ -1698,7 +1584,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                         }
                     } else if (xmlFileInput.files.length > 0) {
                         // Import from XML
-                        importSource = 'xml_import';
                         const file = xmlFileInput.files[0];
                         const {
                             progressElement,
@@ -1755,7 +1640,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                         }
                     } else if (m3uFileInput.files.length > 0) {
                         // Import from M3U/M3U8
-                        importSource = 'm3u_import';
                         const file = m3uFileInput.files[0];
                         const {
                             progressElement,
@@ -1874,20 +1758,19 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const coverUrlInput = document.getElementById('playlist-cover-input');
                     const coverToggleUrlBtn = document.getElementById('playlist-cover-toggle-url-btn');
                     if (playlist.cover) {
-                        if (coverUploadBtn) coverUploadBtn.style.display = 'none';
+                        if (coverUploadBtn) coverUploadBtn.style.display = 'flex';
                         if (coverUrlInput) coverUrlInput.style.display = 'block';
                         if (coverToggleUrlBtn) {
-                            coverToggleUrlBtn.textContent = 'Upload';
+                            coverToggleUrlBtn.textContent = 'Hide URL';
                             coverToggleUrlBtn.title = 'Switch to file upload';
                         }
                     } else {
                         if (coverUploadBtn) {
-                            coverUploadBtn.style.flex = '1';
                             coverUploadBtn.style.display = 'flex';
                         }
                         if (coverUrlInput) coverUrlInput.style.display = 'none';
                         if (coverToggleUrlBtn) {
-                            coverToggleUrlBtn.textContent = 'or URL';
+                            coverToggleUrlBtn.textContent = 'Paste URL';
                             coverToggleUrlBtn.title = 'Switch to URL input';
                         }
                     }
@@ -1953,20 +1836,19 @@ document.addEventListener('DOMContentLoaded', async () => {
                         const coverUrlInput = document.getElementById('playlist-cover-input');
                         const coverToggleUrlBtn = document.getElementById('playlist-cover-toggle-url-btn');
                         if (playlist.cover) {
-                            if (coverUploadBtn) coverUploadBtn.style.display = 'none';
+                            if (coverUploadBtn) coverUploadBtn.style.display = 'flex';
                             if (coverUrlInput) coverUrlInput.style.display = 'block';
                             if (coverToggleUrlBtn) {
-                                coverToggleUrlBtn.textContent = 'Upload';
+                                coverToggleUrlBtn.textContent = 'Hide URL';
                                 coverToggleUrlBtn.title = 'Switch to file upload';
                             }
                         } else {
                             if (coverUploadBtn) {
-                                coverUploadBtn.style.flex = '1';
                                 coverUploadBtn.style.display = 'flex';
                             }
                             if (coverUrlInput) coverUrlInput.style.display = 'none';
                             if (coverToggleUrlBtn) {
-                                coverToggleUrlBtn.textContent = 'or URL';
+                                coverToggleUrlBtn.textContent = 'Paste URL';
                                 coverToggleUrlBtn.title = 'Switch to URL input';
                             }
                         }
@@ -2404,10 +2286,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             navigate(`/track/${suggestion.track.tracksTrackId}`);
             return;
         }
-        if (suggestion.kind === 'song' && suggestion.track?.appleMusicId) {
-            navigate(`/track/apple/${suggestion.track.appleMusicId}`);
-            return;
-        }
         performSearch(query);
     };
     const loadSearchSuggestions = debounce(async (query) => {
@@ -2427,10 +2305,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }, 200);
 
     const handleExternalLink = (query) => {
-        const isExternalLink =
-            query.includes('monochrome.tf/') ||
-            query.includes('monochrome.samidy.com/') ||
-            query.includes('tidal.com/');
+        const isExternalLink = query.includes('monochrome.tf/') || query.includes('monochrome.samidy.com/');
 
         if (isExternalLink) {
             const url = query.startsWith('http') ? query : 'https://' + query;
@@ -2547,21 +2422,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const router = createRouter(UIRenderer.instance);
 
-    // Navigations (search submit, suggestion clicks, links) can fire while the
-    // initial route is still loading below. Queue them instead of dropping them.
-    let routerReady = false;
-    let pendingNavigation = false;
-
     const handleRouteChange = async (event) => {
-        if (!routerReady) {
-            pendingNavigation = true;
-            return;
-        }
         const overlay = document.getElementById('fullscreen-cover-overlay');
         const isFullscreenOpen = overlay && getComputedStyle(overlay).display === 'flex';
 
         if (isFullscreenOpen && window.location.hash !== '#fullscreen') {
-            UIRenderer.instance.closeFullscreenCover();
+            void UIRenderer.instance.dismissFullscreenCover();
         }
 
         if (event && event.state && event.state.exitTrap) {
@@ -2613,12 +2479,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     await handleRouteChange();
-
-    routerReady = true;
-    if (pendingNavigation) {
-        pendingNavigation = false;
-        await handleRouteChange();
-    }
 
     audioPlayer.addEventListener('play', () => {
         updateTabTitle(Player.instance);

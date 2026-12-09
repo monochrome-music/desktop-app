@@ -9,6 +9,7 @@ import {
     positionMenu,
 } from './utils.js';
 import { sidePanelManager } from './side-panel.js';
+import { removeModal } from './modal.js';
 import { downloadQualitySettings, contentBlockingSettings } from './storage.js';
 import { db } from './db.js';
 import { syncManager } from './accounts/pocketbase.js';
@@ -21,9 +22,7 @@ import {
     SVG_HEART_FILLED,
     SVG_SQUARE_PEN,
     SVG_TRASH,
-    SVG_EQUAL,
-    SVG_TRIANGLE_ALERT,
-    SVG_ATMOS,
+    SVG_GRIP,
 } from './icons.js';
 import { hapticSuccess } from './haptics.js';
 import { getLocalFilesSupportInfo } from './platform-detection.js';
@@ -102,7 +101,6 @@ export function initializeUIInteractions(player, api, ui) {
         libraryPage.addEventListener('drop', handleDrop);
     }
 
-    let draggedQueueIndex = null;
     let queueStartIndex = 0;
     let queueEndIndex = 1000;
     let isQueueRendering = false;
@@ -221,7 +219,7 @@ export function initializeUIInteractions(player, api, ui) {
                 document.body.appendChild(modal);
 
                 const closeModal = () => {
-                    modal.remove();
+                    removeModal(modal);
                 };
 
                 modal.addEventListener('click', async (e) => {
@@ -274,20 +272,9 @@ export function initializeUIInteractions(player, api, ui) {
         const trackArtists = getTrackArtists(track, { fallback: 'Unknown' });
         let qualityBadge = '';
         if (isPlaying && player.currentStreamInfo) {
-            const isAtmos =
-                player.currentStreamInfo.codec === 'eac3-joc' ||
-                player.currentStreamInfo.quality?.startsWith('DOLBY_ATMOS') ||
-                track?.audioQuality?.startsWith('DOLBY_ATMOS') ||
-                track?.quality?.startsWith('DOLBY_ATMOS') ||
-                track?.audioModes?.includes('DOLBY_ATMOS');
-
-            if (isAtmos) {
-                qualityBadge = `<span class="quality-badge quality-atmos" title="Dolby Atmos">${SVG_ATMOS(20)}</span>`;
-            } else {
-                const badgeText = formatQualityBadgeText(player.currentStreamInfo, null, player.quality);
-                if (badgeText) {
-                    qualityBadge = `<span class="quality-badge quality-hires" title="${escapeHtml(badgeText)}">${escapeHtml(badgeText)}</span>`;
-                }
+            const badgeText = formatQualityBadgeText(player.currentStreamInfo, null, player.quality);
+            if (badgeText) {
+                qualityBadge = `<span class="quality-badge quality-hires" title="${escapeHtml(badgeText)}">${escapeHtml(badgeText)}</span>`;
             }
         } else {
             qualityBadge = createQualityBadgeHTML(track);
@@ -301,9 +288,9 @@ export function initializeUIInteractions(player, api, ui) {
             isVideo && track.imageId ? api.getVideoCoverUrl(track.imageId) : api.getCoverUrl(track.album?.cover);
 
         return `
-        <div class="queue-track-item ${isPlaying ? 'playing' : ''} ${isBlocked ? 'blocked' : ''}" data-queue-index="${index}" data-track-id="${track.id}" draggable="${isBlocked ? 'false' : 'true'}" ${blockedTitle}>
+        <div class="queue-track-item ${isPlaying ? 'playing' : ''} ${isBlocked ? 'blocked' : ''}" data-queue-index="${index}" data-track-id="${track.id}" ${blockedTitle}>
             <div class="drag-handle">
-                ${SVG_EQUAL(16)}
+                ${SVG_GRIP(16)}
             </div>
             <div class="track-item-info">
                 <img crossorigin="anonymous" referrerpolicy="no-referrer" src="${coverUrl}"
@@ -322,6 +309,151 @@ export function initializeUIInteractions(player, api, ui) {
             </button>
         </div>
     `;
+    };
+
+    const attachQueueDrag = (container) => {
+        const DRAG_THRESHOLD = 5;
+        const EDGE = 56;
+        let drag = null;
+        let suppressClick = false;
+
+        const queueIndexOf = (el) => parseInt(el.dataset.queueIndex);
+
+        const layout = () => {
+            const { item, rows, from, slot } = drag;
+            const scrollDelta = container.scrollTop - drag.startScroll;
+            const dy = drag.lastY - drag.startY + scrollDelta;
+            item.style.transform = `translateY(${dy}px)`;
+            const center = drag.centers[from] + dy;
+            let to = from;
+            while (to < rows.length - 1 && center > drag.centers[to + 1]) to++;
+            while (to > 0 && center < drag.centers[to - 1]) to--;
+            drag.to = to;
+            rows.forEach((row, k) => {
+                if (k === from) return;
+                const shift = from < k && k <= to ? -slot : to <= k && k < from ? slot : 0;
+                row.style.transform = shift ? `translateY(${shift}px)` : '';
+            });
+        };
+
+        const autoScroll = () => {
+            if (!drag?.active) return;
+            const box = container.getBoundingClientRect();
+            let v = 0;
+            if (drag.lastY < box.top + EDGE) v = -Math.ceil((box.top + EDGE - drag.lastY) / 4);
+            else if (drag.lastY > box.bottom - EDGE) v = Math.ceil((drag.lastY - (box.bottom - EDGE)) / 4);
+            if (v) {
+                container.scrollTop += v;
+                layout();
+            }
+            drag.raf = requestAnimationFrame(autoScroll);
+        };
+
+        const begin = () => {
+            const { item } = drag;
+            const list = item.parentElement;
+            const rows = [...list.querySelectorAll(':scope > .queue-track-item')];
+            const rects = rows.map((r) => r.getBoundingClientRect());
+            const from = rows.indexOf(item);
+            const next = rects[from + 1] || rects[from - 1];
+            drag.slot = next ? Math.abs(next.top - rects[from].top) : rects[from].height;
+            drag.rows = rows;
+            drag.from = from;
+            drag.to = from;
+            drag.centers = rects.map((r) => r.top + r.height / 2);
+            drag.active = true;
+            list.classList.add('queue-reordering');
+            item.classList.add('queue-dragging');
+            document.body.classList.add('queue-drag-active');
+            try {
+                item.setPointerCapture(drag.pointerId);
+            } catch {}
+            drag.raf = requestAnimationFrame(autoScroll);
+        };
+
+        const finish = async (commit) => {
+            const d = drag;
+            drag = null;
+            if (!d?.active) return;
+            cancelAnimationFrame(d.raf);
+            document.body.classList.remove('queue-drag-active');
+            const list = d.item.parentElement;
+            const fromQ = queueIndexOf(d.item);
+            const toQ = d.rows[d.to] ? queueIndexOf(d.rows[d.to]) : fromQ;
+            if (commit && d.item.isConnected && fromQ !== toQ) {
+                const target = d.rows[d.to];
+                list?.classList.remove('queue-reordering');
+                d.rows.forEach((r) => (r.style.transform = ''));
+                if (d.to > d.from) target.after(d.item);
+                else target.before(d.item);
+                d.item.classList.remove('queue-dragging');
+                await player.moveInQueue(fromQ, toQ);
+                await refreshQueuePanel();
+                return;
+            }
+            d.item.classList.remove('queue-dragging');
+            d.rows.forEach((r) => (r.style.transform = ''));
+            setTimeout(() => list?.classList.remove('queue-reordering'), 200);
+        };
+
+        container.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0 || drag) return;
+            const item = e.target.closest('.queue-track-item');
+            if (!item || item.classList.contains('blocked')) return;
+            if (e.target.closest('button, a, input')) return;
+            if (e.pointerType !== 'mouse' && !e.target.closest('.drag-handle')) return;
+            drag = {
+                item,
+                pointerId: e.pointerId,
+                startY: e.clientY,
+                lastY: e.clientY,
+                startScroll: container.scrollTop,
+                active: false,
+            };
+            if (e.pointerType !== 'mouse') {
+                e.preventDefault();
+                begin();
+            }
+        });
+
+        container.addEventListener('pointermove', (e) => {
+            if (!drag || e.pointerId !== drag.pointerId) return;
+            drag.lastY = e.clientY;
+            if (!drag.active) {
+                if (Math.abs(e.clientY - drag.startY) < DRAG_THRESHOLD) return;
+                begin();
+            }
+            e.preventDefault();
+            layout();
+        });
+
+        container.addEventListener('pointerup', (e) => {
+            if (!drag || e.pointerId !== drag.pointerId) return;
+            if (drag.active) suppressClick = true;
+            void finish(true);
+        });
+
+        container.addEventListener('pointercancel', () => void finish(false));
+        container.addEventListener('lostpointercapture', () => {
+            if (drag?.active) void finish(true);
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && drag?.active) void finish(false);
+        });
+
+        container.addEventListener(
+            'click',
+            (e) => {
+                if (!suppressClick) return;
+                suppressClick = false;
+                e.stopPropagation();
+                e.preventDefault();
+            },
+            true
+        );
+        container.addEventListener('dragstart', (e) => {
+            if (e.target.closest?.('.queue-track-item')) e.preventDefault();
+        });
     };
 
     const attachQueueListeners = async (container) => {
@@ -391,36 +523,7 @@ export function initializeUIInteractions(player, api, ui) {
             }
         });
 
-        container.addEventListener('dragstart', (e) => {
-            const item = e.target.closest('.queue-track-item');
-            if (item) {
-                draggedQueueIndex = parseInt(item.dataset.queueIndex);
-                item.style.opacity = '0.5';
-            }
-        });
-
-        container.addEventListener('dragend', (e) => {
-            const item = e.target.closest('.queue-track-item');
-            if (item) {
-                item.style.opacity = '1';
-            }
-        });
-
-        container.addEventListener('dragover', (e) => {
-            e.preventDefault();
-        });
-
-        container.addEventListener('drop', async (e) => {
-            e.preventDefault();
-            const item = e.target.closest('.queue-track-item');
-            if (item && draggedQueueIndex !== null) {
-                const index = parseInt(item.dataset.queueIndex);
-                if (draggedQueueIndex !== index) {
-                    player.moveInQueue(draggedQueueIndex, index);
-                    await refreshQueuePanel();
-                }
-            }
-        });
+        attachQueueDrag(container);
 
         container._queueListenersAttached = true;
     };
@@ -657,10 +760,10 @@ export function initializeUIInteractions(player, api, ui) {
 
         document.body.addEventListener('mouseover', (e) => {
             const selector =
-                '.card-title, .card-subtitle, .track-item-details .title, .track-item-details .artist, .now-playing-bar .title, .now-playing-bar .artist, .now-playing-bar .album, .pinned-item-name';
+                '.card-title, .card-subtitle, .track-item-details .title, .track-item-details .artist, .now-playing-bar .artist, .now-playing-bar .album, .pinned-item-name';
             const target = e.target.closest(selector);
 
-            if (target && !e.target.closest('.deezer-hires-warning')) {
+            if (target && !e.target.closest('.served-quality-badge')) {
                 // Remove native title if present to avoid double tooltip
                 if (target.hasAttribute('title')) {
                     target.removeAttribute('title');
@@ -690,58 +793,84 @@ export function initializeUIInteractions(player, api, ui) {
         });
     }
 
-    let hiresWarningTooltip = null;
-    const showHiresWarning = (anchor) => {
-        if (!hiresWarningTooltip) {
-            hiresWarningTooltip = document.createElement('div');
-            hiresWarningTooltip.id = 'hires-fallback-tooltip';
-            hiresWarningTooltip.setAttribute('role', 'tooltip');
-            hiresWarningTooltip.innerHTML =
-                `<div class="hires-fallback-title">${SVG_TRIANGLE_ALERT(16)}Hi-Res unavailable</div>` +
-                '<div class="hires-fallback-body">We couldn’t source a Hi-Res master for this track, so it’s ' +
-                'playing in CD-quality lossless instead. That’s 16-bit / 44.1 kHz FLAC, the best the fallback ' +
-                'source offers.</div>';
-            document.body.appendChild(hiresWarningTooltip);
+    document.body.addEventListener('mouseover', (e) => {
+        const box = e.target.closest('.now-playing-bar .title-text');
+        if (!box || box.classList.contains('marquee')) return;
+        const overflow = box.scrollWidth - box.clientWidth;
+        if (overflow <= 2) return;
+        box.style.setProperty('--marquee-dist', `-${overflow + 12}px`);
+        box.style.setProperty('--marquee-time', `${Math.max(3, (overflow + 12) / 40)}s`);
+        box.classList.add('marquee');
+        box.addEventListener('mouseleave', () => box.classList.remove('marquee'), { once: true });
+    });
+
+    // Served-quality badge in the player bar: hover/focus/click shows the source and real format.
+    let streamInfoTooltip = null;
+    let pinnedStreamInfo = false;
+    const showStreamInfo = (anchor) => {
+        if (!streamInfoTooltip) {
+            streamInfoTooltip = document.createElement('div');
+            streamInfoTooltip.id = 'stream-info-tooltip';
+            streamInfoTooltip.setAttribute('role', 'tooltip');
+            document.body.appendChild(streamInfoTooltip);
         }
-        hiresWarningTooltip.classList.add('visible');
+        streamInfoTooltip.innerHTML = anchor.dataset.streamInfo;
+        streamInfoTooltip.classList.add('visible');
 
         const anchorRect = anchor.getBoundingClientRect();
-        const ttW = hiresWarningTooltip.offsetWidth;
-        const ttH = hiresWarningTooltip.offsetHeight;
+        const ttW = streamInfoTooltip.offsetWidth;
+        const ttH = streamInfoTooltip.offsetHeight;
         let left = anchorRect.left + anchorRect.width / 2 - ttW / 2;
         let top = anchorRect.top - ttH - 10;
         if (top < 8) top = anchorRect.bottom + 10;
         left = Math.max(8, Math.min(left, window.innerWidth - ttW - 8));
-        hiresWarningTooltip.style.left = `${Math.round(left)}px`;
-        hiresWarningTooltip.style.top = `${Math.round(top)}px`;
+        streamInfoTooltip.style.left = `${Math.round(left)}px`;
+        streamInfoTooltip.style.top = `${Math.round(top)}px`;
     };
-    const hideHiresWarning = () => {
-        if (hiresWarningTooltip) hiresWarningTooltip.classList.remove('visible');
+    const hideStreamInfo = () => {
+        pinnedStreamInfo = false;
+        if (streamInfoTooltip) streamInfoTooltip.classList.remove('visible');
     };
 
     document.body.addEventListener('mouseover', (e) => {
-        const anchor = e.target.closest?.('.deezer-hires-warning');
-        if (anchor) showHiresWarning(anchor);
+        const anchor = e.target.closest?.('.served-quality-badge');
+        if (anchor) showStreamInfo(anchor);
     });
     document.body.addEventListener('mouseout', (e) => {
-        const anchor = e.target.closest?.('.deezer-hires-warning');
-        if (anchor && !anchor.contains(e.relatedTarget)) hideHiresWarning();
+        const anchor = e.target.closest?.('.served-quality-badge');
+        if (anchor && !pinnedStreamInfo && !anchor.contains(e.relatedTarget)) hideStreamInfo();
     });
     document.body.addEventListener('focusin', (e) => {
-        const anchor = e.target.closest?.('.deezer-hires-warning');
-        if (anchor) showHiresWarning(anchor);
+        const anchor = e.target.closest?.('.served-quality-badge');
+        if (anchor) showStreamInfo(anchor);
     });
     document.body.addEventListener('focusout', (e) => {
-        if (e.target.closest?.('.deezer-hires-warning')) hideHiresWarning();
+        if (e.target.closest?.('.served-quality-badge')) hideStreamInfo();
     });
-    window.addEventListener('scroll', hideHiresWarning, true);
+    // Capture phase so the click doesn't also trigger the title's navigation.
+    document.addEventListener(
+        'click',
+        (e) => {
+            const anchor = e.target.closest?.('.served-quality-badge');
+            if (!anchor) return;
+            e.stopPropagation();
+            if (pinnedStreamInfo) {
+                hideStreamInfo();
+            } else {
+                showStreamInfo(anchor);
+                pinnedStreamInfo = true;
+            }
+        },
+        true
+    );
+    window.addEventListener('scroll', hideStreamInfo, true);
 
     // Hide tooltip and context menu on any click to be safe
     document.addEventListener('mousedown', (e) => {
         if (tooltipEl) {
             tooltipEl.classList.remove('visible');
         }
-        hideHiresWarning();
+        if (!e.target.closest?.('.served-quality-badge')) hideStreamInfo();
 
         const contextMenu = document.getElementById('context-menu');
         if (contextMenu && contextMenu.style.display === 'block' && !contextMenu.contains(e.target)) {

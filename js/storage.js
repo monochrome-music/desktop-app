@@ -1,7 +1,8 @@
 //storage.js
 
 import { SVG_RIGHT_ARROW } from './icons';
-import { isIos, isSafari } from './platform-detection.js';
+import { isBlockedMetadata } from './content-filter.ts';
+import { closeModal, topModal } from './modal.js';
 
 export const apiSettings = {
     STORAGE_KEY: 'monochrome-api-instances-v9',
@@ -79,7 +80,7 @@ export const apiSettings = {
             }
 
             if (!data) {
-                console.error('Failed to load instances from all uptime APIs:', fetchError);
+                if (urls.length) console.error('Failed to load instances from all uptime APIs:', fetchError);
                 this.defaultInstances = {
                     api: [{ url: 'https://tracks.monochrome.st', version: '2.10' }],
                     streaming: [],
@@ -744,45 +745,18 @@ export const downloadQualitySettings = {
     STORAGE_KEY: 'download-quality',
     getQuality() {
         try {
-            const stored = localStorage.getItem(this.STORAGE_KEY) || 'HI_RES_LOSSLESS';
-            // Migrate legacy value to renamed format
-            if (stored === 'MP3_320') {
-                this.setQuality('FFMPEG_MP3_320');
-                return 'FFMPEG_MP3_320';
-            }
-
-            // The unified API no longer uses the generic Atmos request. Preserve
-            // the user's intent by migrating it to the shared provider tier.
-            if (stored === 'DOLBY_ATMOS') {
-                this.setQuality('DOLBY_ATMOS_EAC3_HIGH');
-                return 'DOLBY_ATMOS_EAC3_HIGH';
-            }
-
-            return stored;
+            const stored = localStorage.getItem(this.STORAGE_KEY) || 'LOSSLESS';
+            // Migrate legacy values: renamed MP3 format, and Hi-Res/Atmos tiers no source serves.
+            const migrated =
+                stored === 'MP3_320' ? 'FFMPEG_MP3_320' : /^(HI_RES|DOLBY_ATMOS)/.test(stored) ? 'LOSSLESS' : stored;
+            if (migrated !== stored) this.setQuality(migrated);
+            return migrated;
         } catch {
-            return 'HI_RES_LOSSLESS';
+            return 'LOSSLESS';
         }
     },
     setQuality(quality) {
         localStorage.setItem(this.STORAGE_KEY, quality);
-    },
-};
-
-export const preferDolbyAtmosSettings = {
-    STORAGE_KEY: 'prefer-dolby-atmos',
-    isEnabled() {
-        try {
-            const stored = localStorage.getItem(this.STORAGE_KEY);
-            if (stored === null) {
-                return isSafari || isIos;
-            }
-            return stored === 'true';
-        } catch {
-            return isSafari || isIos;
-        }
-    },
-    setEnabled(enabled) {
-        localStorage.setItem(this.STORAGE_KEY, enabled ? 'true' : 'false');
     },
 };
 
@@ -798,24 +772,6 @@ export const losslessContainerSettings = {
     },
     setContainer(container) {
         localStorage.setItem(this.STORAGE_KEY, container);
-    },
-};
-
-export const nativeOsAtmosSettings = {
-    STORAGE_KEY: 'native-os-atmos-rendering',
-    isEnabled() {
-        try {
-            const stored = localStorage.getItem(this.STORAGE_KEY);
-            if (stored === null) {
-                return isSafari || isIos;
-            }
-            return stored === 'true';
-        } catch {
-            return isSafari || isIos;
-        }
-    },
-    setEnabled(enabled) {
-        localStorage.setItem(this.STORAGE_KEY, enabled ? 'true' : 'false');
     },
 };
 
@@ -2102,17 +2058,6 @@ export const binauralDspSettings = {
         all.wideningAmount = Number.isFinite(n) ? Math.max(0, Math.min(2, n)) : 1.0;
         this._setAll(all);
     },
-
-    getAutoEnableForSpatial() {
-        const val = this._getAll().autoEnableForSpatial;
-        return val === undefined ? true : val;
-    },
-
-    setAutoEnableForSpatial(enabled) {
-        const all = this._getAll();
-        all.autoEnableForSpatial = !!enabled;
-        this._setAll(all);
-    },
 };
 
 export const exponentialVolumeSettings = {
@@ -2260,6 +2205,35 @@ export const sidebarSettings = {
                 toggleBtn.innerHTML = SVG_RIGHT_ARROW(20);
             }
         }
+    },
+};
+
+export const sonosphereSettings = {
+    ENABLED_KEY: 'sonosphere-enabled',
+    LOVE_ON_LIKE_KEY: 'sonosphere-love-on-like',
+
+    isEnabled() {
+        try {
+            return localStorage.getItem(this.ENABLED_KEY) === 'true';
+        } catch {
+            return false;
+        }
+    },
+
+    setEnabled(enabled) {
+        localStorage.setItem(this.ENABLED_KEY, enabled ? 'true' : 'false');
+    },
+
+    shouldLoveOnLike() {
+        try {
+            return localStorage.getItem(this.LOVE_ON_LIKE_KEY) === 'true';
+        } catch {
+            return false;
+        }
+    },
+
+    setLoveOnLike(enabled) {
+        localStorage.setItem(this.LOVE_ON_LIKE_KEY, enabled ? 'true' : 'false');
     },
 };
 
@@ -2585,7 +2559,6 @@ export const sidebarSectionSettings = {
         'sidebar-nav-donate',
         'sidebar-nav-settings',
         'sidebar-nav-about-bottom',
-        'sidebar-nav-mobile',
         'sidebar-nav-discordbtn',
         'sidebar-nav-party',
         'sidebar-nav-githubbtn',
@@ -2738,14 +2711,7 @@ export const sidebarSectionSettings = {
         try {
             const stored = localStorage.getItem(this.ORDER_KEY);
             if (stored) {
-                let order = JSON.parse(stored);
-                if (Array.isArray(order) && !order.includes('sidebar-nav-mobile')) {
-                    const aboutIndex = order.indexOf('sidebar-nav-about-bottom');
-                    if (aboutIndex !== -1) {
-                        order.splice(aboutIndex + 1, 0, 'sidebar-nav-mobile');
-                    }
-                }
-                return this.normalizeOrder(order);
+                return this.normalizeOrder(JSON.parse(stored));
             }
         } catch {
             // ignore
@@ -2791,7 +2757,6 @@ export const sidebarSectionSettings = {
             { id: 'sidebar-nav-donate', check: this.shouldShowDonate() },
             { id: 'sidebar-nav-settings', check: this.shouldShowSettings() },
             { id: 'sidebar-nav-about-bottom', check: this.shouldShowAbout() },
-            { id: 'sidebar-nav-mobile', check: true },
             { id: 'sidebar-nav-discordbtn', check: this.shouldShowDiscord() },
             { id: 'sidebar-nav-party', check: this.shouldShowParty() },
             { id: 'sidebar-nav-githubbtn', check: this.shouldShowGithub() },
@@ -3179,95 +3144,14 @@ export const musicProviderSettings = {
 
     getProvider() {
         try {
-            return localStorage.getItem(this.STORAGE_KEY) || 'tidal';
+            return localStorage.getItem(this.STORAGE_KEY) || 'tracks';
         } catch {
-            return 'tidal';
+            return 'tracks';
         }
     },
 
     setProvider(provider) {
         localStorage.setItem(this.STORAGE_KEY, provider);
-    },
-};
-
-export const unifiedPlaybackSettings = {
-    ENABLED_KEY: 'unified-playback-enabled',
-    API_BASE_URL_KEY: 'unified-playback-api-base-url',
-    API_TOKEN_KEY: 'unified-playback-api-token',
-    DEFAULT_API_BASE_URL: '',
-    LEGACY_API_BASE_URLS: [],
-    DEFAULT_API_TOKEN: '',
-
-    isEnabled() {
-        return false;
-    },
-
-    setEnabled(enabled) {
-        localStorage.setItem(this.ENABLED_KEY, enabled ? 'true' : 'false');
-    },
-
-    getApiBaseUrl() {
-        try {
-            const storedUrl = localStorage.getItem(this.API_BASE_URL_KEY);
-            if (storedUrl && !this.LEGACY_API_BASE_URLS.includes(storedUrl.replace(/\/+$/, ''))) {
-                return storedUrl;
-            }
-            return this.DEFAULT_API_BASE_URL;
-        } catch {
-            return this.DEFAULT_API_BASE_URL;
-        }
-    },
-
-    setApiBaseUrl(url) {
-        localStorage.setItem(this.API_BASE_URL_KEY, url || this.DEFAULT_API_BASE_URL);
-    },
-
-    getApiToken() {
-        try {
-            return '';
-        } catch {
-            return this.DEFAULT_API_TOKEN;
-        }
-    },
-
-    setApiToken(token) {
-        localStorage.setItem(this.API_TOKEN_KEY, token || '');
-    },
-
-    isDefaultApiToken(token) {
-        const currentToken = (token || this.getApiToken() || '').trim();
-        const defaultToken = (this.DEFAULT_API_TOKEN || '').trim();
-        return currentToken === defaultToken;
-    },
-};
-
-export const deezerFallbackSettings = {
-    ENABLED_KEY: 'deezer-fallback-enabled',
-    API_BASE_URL_KEY: 'deezer-fallback-api-base-url',
-    DEFAULT_API_BASE_URL: 'https://dzr.tabs-vs-spaces.wtf',
-
-    isEnabled() {
-        try {
-            return localStorage.getItem(this.ENABLED_KEY) !== 'false';
-        } catch {
-            return true;
-        }
-    },
-
-    setEnabled(enabled) {
-        localStorage.setItem(this.ENABLED_KEY, enabled ? 'true' : 'false');
-    },
-
-    getApiBaseUrl() {
-        try {
-            return localStorage.getItem(this.API_BASE_URL_KEY) || this.DEFAULT_API_BASE_URL;
-        } catch {
-            return this.DEFAULT_API_BASE_URL;
-        }
-    },
-
-    setApiBaseUrl(url) {
-        localStorage.setItem(this.API_BASE_URL_KEY, url || this.DEFAULT_API_BASE_URL);
     },
 };
 
@@ -3315,9 +3199,6 @@ export const modalSettings = {
         if (document.querySelector('.modal.active')) {
             return true;
         }
-        if (document.querySelector('.modal-overlay')) {
-            return true;
-        }
         const modalIds = [
             'playlist-modal',
             'folder-modal',
@@ -3340,36 +3221,8 @@ export const modalSettings = {
     },
 
     closeAllModals() {
-        // Close all modal overlays
-        document.querySelectorAll('.modal-overlay').forEach((modal) => {
-            modal.remove();
-        });
-
-        // Close all modals with active class
-        document.querySelectorAll('.modal.active').forEach((modal) => {
-            modal.classList.remove('active');
-        });
-
-        // Close specific modals by ID
-        const modalIds = [
-            'playlist-modal',
-            'folder-modal',
-            'playlist-select-modal',
-            'shortcuts-modal',
-            'missing-tracks-modal',
-            'sleep-timer-modal',
-            'discography-download-modal',
-            'custom-db-modal',
-            'tracker-modal',
-            'epilepsy-warning-modal',
-        ];
-
-        modalIds.forEach((id) => {
-            const modal = document.getElementById(id);
-            if (modal) {
-                modal.classList.remove('active');
-            }
-        });
+        for (let i = 0, top; i < 20 && (top = topModal()); i++) closeModal(top);
+        document.querySelectorAll('.modal.active').forEach((modal) => modal.classList.remove('active'));
     },
 };
 
@@ -3558,6 +3411,8 @@ export const contentBlockingSettings = {
     // Check if track should be hidden (blocked track or by blocked artist)
     shouldHideTrack(track) {
         if (!track) return true;
+        if (isBlockedMetadata(track)) return true;
+        if (isBlockedMetadata(track.album)) return true;
         if (this.isTrackBlocked(track.id)) return true;
         if (track.artist?.id && this.isArtistBlocked(track.artist.id)) return true;
         if (track.artists?.some((a) => this.isArtistBlocked(a.id))) return true;
@@ -3568,6 +3423,7 @@ export const contentBlockingSettings = {
     // Check if album should be hidden
     shouldHideAlbum(album) {
         if (!album) return true;
+        if (isBlockedMetadata(album)) return true;
         if (this.isAlbumBlocked(album.id)) return true;
         if (album.artist?.id && this.isArtistBlocked(album.artist.id)) return true;
         if (album.artists?.some((a) => this.isArtistBlocked(a.id))) return true;
@@ -3589,6 +3445,8 @@ export const contentBlockingSettings = {
 
     isHardcodedBlockedTrack(track) {
         if (!track) return false;
+        if (isBlockedMetadata(track)) return true;
+        if (isBlockedMetadata(track.album)) return true;
         if (track.artist?.id && this.isHardcodedBlockedArtist(track.artist.id)) return true;
         if (track.artists?.some((a) => this.isHardcodedBlockedArtist(a.id))) return true;
         return false;
@@ -3596,6 +3454,7 @@ export const contentBlockingSettings = {
 
     isHardcodedBlockedAlbum(album) {
         if (!album) return false;
+        if (isBlockedMetadata(album)) return true;
         if (album.artist?.id && this.isHardcodedBlockedArtist(album.artist.id)) return true;
         if (album.artists?.some((a) => this.isHardcodedBlockedArtist(a.id))) return true;
         return false;

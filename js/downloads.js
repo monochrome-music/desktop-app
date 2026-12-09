@@ -150,7 +150,6 @@ function createDownloadNotification() {
 function friendlyEnrichError(error) {
     const msg = String(error?.message || error || '');
     if (msg.includes('Could not resolve audio stream')) return 'no audio stream is available for this track';
-    if (msg.includes('DOLBY ATMOS') || msg.includes('Dolby Atmos')) return msg;
     if (msg.includes('status 404')) return 'this track was not found on the provider';
     if (msg.includes('status 422')) return 'this track cannot be downloaded';
     return msg || 'the track could not be prepared for download';
@@ -186,16 +185,27 @@ export function showNotification(message, options = {}) {
         notifEl.appendChild(reportLink);
     }
 
+    let dismissed = false;
+    const dismiss = () => {
+        if (dismissed) return;
+        dismissed = true;
+        notifEl.style.animation = 'slide-out 0.2s cubic-bezier(0.23, 1, 0.32, 1) forwards';
+        setTimeout(() => notifEl.remove(), 300);
+    };
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'notification-close';
+    closeBtn.setAttribute('aria-label', 'Dismiss');
+    closeBtn.innerHTML = SVG_CLOSE(16);
+    closeBtn.addEventListener('click', dismiss);
+    notifEl.classList.add('dismissible');
+    notifEl.appendChild(closeBtn);
+
     container.appendChild(notifEl);
 
     // Auto remove
-    setTimeout(
-        () => {
-            notifEl.style.animation = 'slide-out 0.3s ease forwards';
-            setTimeout(() => notifEl.remove(), 300);
-        },
-        isError ? 10000 : 1500
-    );
+    setTimeout(dismiss, isError ? 10000 : 1500);
 }
 
 export function addDownloadTask(trackId, track, _filename, api, abortController) {
@@ -315,7 +325,7 @@ function removeDownloadTask(trackId) {
     if (!task) return;
 
     const { taskEl } = task;
-    taskEl.style.animation = 'slide-out 0.3s ease forwards';
+    taskEl.style.animation = 'slide-out 0.2s cubic-bezier(0.23, 1, 0.32, 1) forwards';
 
     setTimeout(() => {
         taskEl.remove();
@@ -332,7 +342,7 @@ function removeBulkDownloadTask(notifEl) {
     const task = bulkDownloadTasks.get(notifEl);
     if (!task) return;
 
-    notifEl.style.animation = 'slide-out 0.3s ease forwards';
+    notifEl.style.animation = 'slide-out 0.2s cubic-bezier(0.23, 1, 0.32, 1) forwards';
 
     setTimeout(() => {
         notifEl.remove();
@@ -351,7 +361,6 @@ async function downloadTrackBlob(track, quality, api, signal = null, onProgress 
         signal,
         onProgress,
         triggerDownload: false,
-        calculateDashBytes: false,
     });
 
     // Detect actual format from blob signature BEFORE adding metadata
@@ -1102,7 +1111,7 @@ function completeBulkDownload(notifEl, success = true, message = null, { failedT
         statusEl.style.color = '#f59e0b';
 
         setTimeout(() => {
-            notifEl.style.animation = 'slide-out 0.3s ease forwards';
+            notifEl.style.animation = 'slide-out 0.2s cubic-bezier(0.23, 1, 0.32, 1) forwards';
             setTimeout(() => notifEl.remove(), 300);
         }, 8000);
     } else if (success) {
@@ -1112,7 +1121,7 @@ function completeBulkDownload(notifEl, success = true, message = null, { failedT
         statusEl.style.color = '#10b981';
 
         setTimeout(() => {
-            notifEl.style.animation = 'slide-out 0.3s ease forwards';
+            notifEl.style.animation = 'slide-out 0.2s cubic-bezier(0.23, 1, 0.32, 1) forwards';
             setTimeout(() => notifEl.remove(), 300);
         }, 3000);
     } else {
@@ -1121,7 +1130,7 @@ function completeBulkDownload(notifEl, success = true, message = null, { failedT
         statusEl.style.color = '#ef4444';
 
         setTimeout(() => {
-            notifEl.style.animation = 'slide-out 0.3s ease forwards';
+            notifEl.style.animation = 'slide-out 0.2s cubic-bezier(0.23, 1, 0.32, 1) forwards';
             setTimeout(() => notifEl.remove(), 300);
         }, 5000);
     }
@@ -1161,7 +1170,7 @@ export async function downloadTrackWithMetadata(
     }
 
     /** @type {LosslessAPI} */
-    const tidalAPI = api.tidalAPI || api;
+    const catalogAPI = api.catalogAPI || api;
 
     const downloadKey = `track-${track.id}`;
     if (ongoingDownloads.has(downloadKey)) {
@@ -1176,7 +1185,7 @@ export async function downloadTrackWithMetadata(
 
     let enriched;
     try {
-        enriched = await tidalAPI.enrichTrack(track, { downloadQuality: quality });
+        enriched = await catalogAPI.enrichTrack(track, { downloadQuality: quality });
     } catch (error) {
         ongoingDownloads.delete(downloadKey);
         const title = track?.title || track?.name || 'this track';
@@ -1201,7 +1210,6 @@ export async function downloadTrackWithMetadata(
             onProgress: (progress) => {
                 updateDownloadProgress(track.id, progress);
             },
-            calculateDashBytes: true,
             triggerDownload: false,
         });
 
