@@ -670,19 +670,7 @@ fn finish(q: &Arc<DeckQueue>, epoch: u64, rs: &mut Option<Rs>, tmp: &mut Vec<f32
 
 pub fn compute_peaks(src: Src) -> Result<(f64, Vec<f32>), String> {
     let cancel = Arc::new(AtomicBool::new(false));
-    let data = match &src {
-        Src::Url(u) => {
-            let resp = super::source::http_client().get(u).send().map_err(|e| e.to_string())?;
-            if !resp.status().is_success() {
-                return Err(format!("HTTP {}", resp.status().as_u16()));
-            }
-            let ct = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
-            let b = resp.bytes().map_err(|e| e.to_string())?;
-            Src::Bytes(Arc::new(b.to_vec()), ct.or_else(|| Some(hint_ct(u))))
-        }
-        s => s.clone(),
-    };
-    let mut o = open(&data, cancel).map_err(|e| e.1)?;
+    let mut o = open(&src, cancel).map_err(|e| e.1)?;
     let ch = o.channels;
     let mut mono: Vec<f32> = Vec::new();
     let mut sbuf: Option<SampleBuffer<f32>> = None;
@@ -754,19 +742,4 @@ pub fn compute_peaks(src: Src) -> Result<(f64, Vec<f32>), String> {
         }
     }
     Ok((duration, peaks))
-}
-
-fn hint_ct(url: &str) -> String {
-    let path = url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
-    if path.ends_with(".flac") {
-        "audio/flac".into()
-    } else if path.ends_with(".mp3") {
-        "audio/mpeg".into()
-    } else if path.ends_with(".ogg") || path.ends_with(".opus") {
-        "audio/ogg".into()
-    } else if path.ends_with(".m4a") || path.ends_with(".mp4") {
-        "audio/mp4".into()
-    } else {
-        String::new()
-    }
 }

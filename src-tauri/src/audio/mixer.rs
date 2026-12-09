@@ -632,7 +632,7 @@ impl Mixer {
                 } else {
                     downmix_to_stereo(fr)
                 };
-                let g = d.volume.at(clock) * d.mute_gain.at(clock)
+                let g = d.volume.at(clock + f as u64) * d.mute_gain.at(clock + f as u64)
                     * if crossfading { d.xf.at(clock + f as u64) } else { 1.0 };
                 d.stereo[f * 2] = l * g as f32;
                 d.stereo[f * 2 + 1] = r * g as f32;
