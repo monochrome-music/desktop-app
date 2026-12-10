@@ -1,4 +1,5 @@
 mod audio;
+mod offline;
 
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use serde_json::{json, Value};
@@ -320,7 +321,14 @@ pub fn run() {
             audio::audio_peaks,
             audio::audio_peaks_bytes,
             audio::media_metadata,
-            audio::media_playback
+            audio::media_playback,
+            offline::offline_dir,
+            offline::offline_save,
+            offline::offline_delete,
+            offline::offline_files,
+            offline::offline_index_read,
+            offline::offline_index_write,
+            offline::offline_clear
         ])
         .setup(|app| {
             let updater_handle = app.handle().clone();
@@ -377,6 +385,7 @@ pub fn run() {
             .build()?;
 
             audio::setup(app);
+            offline::setup(app.handle());
 
             let toggle_rpc = MenuItem::with_id(
                 app,

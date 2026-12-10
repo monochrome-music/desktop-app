@@ -172,6 +172,11 @@ fn build_opus(extra: Option<&[u8]>, channels: usize) -> Result<Dec, String> {
 
 fn open(src: &Src, cancel: Arc<AtomicBool>) -> Result<Opened, (u16, String, u16)> {
     let (ms, hint): (Box<dyn MediaSource>, Hint) = match src {
+        Src::Url(u) if u.starts_with("file://") => {
+            let path = crate::offline::resolve(&u["file://".len()..]).ok_or((4u16, "file not available".to_string(), 0u16))?;
+            let f = std::fs::File::open(&path).map_err(|e| (2u16, e.to_string(), 0u16))?;
+            (Box::new(f), hint_for(path.to_str(), None))
+        }
         Src::Url(u) => {
             let (s, info) = HttpSource::open(u, cancel).map_err(|e| {
                 let msg = e.to_string();
