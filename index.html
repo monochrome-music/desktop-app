@@ -264,6 +264,12 @@
             </ul>
         </div>
 
+        <div id="download-choice-menu" style="display: none">
+            <ul>
+                <li data-choice="file">Download file</li>
+                <li data-choice="offline">Download for offline</li>
+            </ul>
+        </div>
         <div id="export-playlist-menu" style="display: none">
             <ul>
                 <li data-export-format="csv">Export as CSV</li>
@@ -5324,6 +5330,20 @@
                                         <input type="checkbox" id="dev-mode-toggle" />
                                         <span class="slider"></span>
                                     </label>
+                                </div>
+                                <div class="setting-item">
+                                    <div class="info">
+                                        <span class="label">Lock Source</span>
+                                        <span class="description"
+                                            >Debugging: only try one source and fail if it doesn't have the track</span
+                                        >
+                                    </div>
+                                    <select id="source-lock-setting">
+                                        <option value="">Auto</option>
+                                        <option value="newapi">newapi</option>
+                                        <option value="fallback">fallback</option>
+                                        <option value="fallback2">fallback2</option>
+                                    </select>
                                 </div>
                                 <div class="setting-item" id="dev-mode-url-setting" style="display: none">
                                     <div class="info">
