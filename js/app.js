@@ -41,6 +41,7 @@ import { initAnalytics } from './analytics.js';
 import { parseJSPF, parseXSPF, parseXML, parseM3U, parseDynamicCSV, importToLibrary } from './playlist-importer.js';
 import { generateFullCSV, generateFullJSON } from './playlist-generator.js';
 import { modernSettings } from './ModernSettings.js';
+import { initOffline } from './offline.js';
 import {
     SVG_OFFLINE,
     SVG_RIGHT_ARROW,
@@ -137,7 +138,7 @@ async function fetchcontributors() {
     if (contributorsLoaded) return;
     contributorsLoaded = true;
     try {
-        const response = await fetch('https://search-api.monochrome.st/default/contributors');
+        const response = await fetch('https://apiv2.monochrome.st/default/contributors');
         if (!response.ok) {
             contributorsLoaded = false;
             return;
@@ -384,6 +385,7 @@ async function uploadCoverImage(file) {
 
 document.addEventListener('DOMContentLoaded', async () => {
     initModals();
+    void initOffline();
     await modernSettings.waitPending();
 
     // Request persistent storage to reduce risk of browser wiping data on updates or cleanup
