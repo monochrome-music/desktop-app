@@ -1,4 +1,5 @@
 //js/ui.js
+import { COVER_PLACEHOLDER, coverQuery, coverQueryAttr, knownCover } from './covers.js';
 import { showNotification } from './downloads.js';
 import { removeModal, createModal } from './modal.js';
 import { offlineSupported, offlineTracks, offlineUsage, removeOffline, initOffline, formatBytes } from './offline.js';
@@ -316,7 +317,7 @@ export class UIRenderer {
                             ? this.api.getArtistPictureUrl(item.cover)
                             : this.api.getCoverUrl(item.cover);
                     const coverClass = item.type === 'artist' ? 'artist' : '';
-                    iconHTML = `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${coverUrl}" class="pinned-item-cover ${coverClass}" alt="${escapeHtml(item.name)}" loading="lazy" onerror="this.src='/images/monochrome_logo.svg'">`;
+                    iconHTML = `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${coverUrl}" class="pinned-item-cover ${coverClass}" alt="${escapeHtml(item.name)}" loading="lazy">`;
                 }
 
                 return `
@@ -448,14 +449,14 @@ export class UIRenderer {
             if (isVideo && this.currentPage === 'playlist') {
                 const videoCoverUrl = this.api.getVideoCoverUrl(track.imageId);
                 if (videoCoverUrl) {
-                    trackImageHTML = `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${videoCoverUrl}" alt="" class="track-item-cover" loading="eager" onerror="this.src='/images/monochrome_logo.svg';this.onerror=null;">`;
+                    trackImageHTML = `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${videoCoverUrl}" alt="" class="track-item-cover" loading="eager">`;
                 } else {
                     trackImageHTML = `<div class="track-item-cover video-icon-placeholder" style="display: flex; align-items: center; justify-content: center; background: var(--secondary);">${SVG_VIDEO(20, { style: 'opacity: 0.7;' })}</div>`;
                 }
             } else if (isVideo && (this.currentPage === 'search' || this.currentPage === 'library')) {
                 const videoCoverUrl = this.api.getVideoCoverUrl(track.imageId);
                 if (videoCoverUrl) {
-                    trackImageHTML = `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${videoCoverUrl}" alt="" class="track-item-cover" loading="eager" onerror="this.src='/images/monochrome_logo.svg';this.onerror=null;">`;
+                    trackImageHTML = `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${videoCoverUrl}" alt="" class="track-item-cover" loading="eager">`;
                 } else {
                     trackImageHTML = `<div class="track-item-cover video-icon-placeholder" style="display: flex; align-items: center; justify-content: center; background: var(--secondary);">${SVG_PLAY(16, { style: 'opacity: 0.7;' })}</div>`;
                 }
@@ -464,7 +465,11 @@ export class UIRenderer {
                     track.image || track.cover || track.album?.cover,
                     'Track Cover',
                     'track-item-cover',
-                    'eager'
+                    'eager',
+                    null,
+                    false,
+                    'album',
+                    track
                 );
             }
         }
@@ -569,8 +574,9 @@ export class UIRenderer {
         className = 'card-image',
         loading = 'eager',
         videoCoverUrl = null,
-        isEditorsPick = false,
-        type = 'album'
+        _isEditorsPick = false,
+        type = 'album',
+        healFrom = null
     ) {
         let size = '320';
         if (className === 'track-item-cover') {
@@ -579,24 +585,20 @@ export class UIRenderer {
             size = '160';
         }
 
+        const healAttr = healFrom ? coverQueryAttr(healFrom) : '';
         let imageUrl =
             type === 'artist' ? this.api.getArtistPictureUrl(cover, size) : this.api.getCoverUrl(cover, size);
-        if (!imageUrl) {
-            imageUrl = '/images/monochrome_logo.svg';
+        if (!imageUrl || imageUrl === COVER_PLACEHOLDER) {
+            imageUrl = (healFrom && knownCover(coverQuery(healFrom))) || imageUrl || COVER_PLACEHOLDER;
         }
 
         if (videoCoverUrl) {
             return `<video src="${videoCoverUrl}" poster="${imageUrl}" class="${className}" alt="${alt}" preload="metadata" playsinline muted></video>`;
         }
 
-        if (isEditorsPick && cover && typeof cover === 'string' && !cover.startsWith('http')) {
-            const fetchPriorityAttr = loading === 'eager' ? ' fetchpriority="high"' : '';
-            return `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="/images/monochrome_logo.svg" class="${className}" alt="${alt}" loading="${loading}"${fetchPriorityAttr}>`;
-        }
-
         const loadingAttr = loading && loading !== 'eager' ? ` loading="${loading}"` : '';
         const fetchPriorityAttr = loading === 'eager' ? ' fetchpriority="high"' : '';
-        return `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${imageUrl}" class="${className}" alt="${alt}"${loadingAttr}${fetchPriorityAttr} onerror="this.src='/images/monochrome_logo.svg';this.onerror=null;">`;
+        return `<img crossorigin="anonymous" referrerpolicy="no-referrer" src="${imageUrl}" class="${className}" alt="${alt}"${loadingAttr}${fetchPriorityAttr}${healAttr}>`;
     }
 
     createBaseCardHTML({
@@ -812,7 +814,8 @@ export class UIRenderer {
                 album._lazy === false ? 'eager' : 'lazy',
                 album.videoCoverUrl,
                 album._isEditorsPick || false,
-                'album'
+                'album',
+                { ...album, type: 'album' }
             ),
             actionButtonsHTML: `
                 <button class="like-btn card-like-btn" data-action="toggle-like" data-type="album" title="Add to Liked">
@@ -2186,10 +2189,21 @@ export class UIRenderer {
         let wasFsPlaying = false;
         let lastFsSeekPosition = 0;
 
+        const placeFsTooltip = (position, duration) => {
+            const known = Number.isFinite(duration) && duration > 0;
+            progressBar.classList.toggle('no-time', !known);
+            if (!seekTooltip || !known) return;
+            const width = progressBar.getBoundingClientRect().width;
+            const half = seekTooltip.offsetWidth / 2;
+            seekTooltip.textContent = formatTime(position * duration);
+            seekTooltip.style.left = `${Math.max(half, Math.min(width - half, position * width))}px`;
+        };
+
         const updateFsSeekUI = (position) => {
             const activeEl = this.player.activeElement;
             if (!isNaN(activeEl.duration)) {
                 progressFill.style.width = `${position * 100}%`;
+                placeFsTooltip(position, activeEl.duration);
                 if (currentTimeEl) {
                     currentTimeEl.textContent = formatTime(position * activeEl.duration);
                 }
@@ -2199,6 +2213,7 @@ export class UIRenderer {
         progressBar.addEventListener('mousedown', (e) => {
             const activeEl = this.player.activeElement;
             isFsSeeking = true;
+            progressBar.classList.add('is-scrubbing');
             wasFsPlaying = !activeEl.paused;
             if (wasFsPlaying) activeEl.pause();
 
@@ -2214,6 +2229,7 @@ export class UIRenderer {
                 const activeEl = this.player.activeElement;
                 e.preventDefault();
                 isFsSeeking = true;
+                progressBar.classList.add('is-scrubbing');
                 wasFsPlaying = !activeEl.paused;
                 if (wasFsPlaying) activeEl.pause();
 
@@ -2227,21 +2243,10 @@ export class UIRenderer {
         );
 
         progressBar.addEventListener('mousemove', (e) => {
-            if (isFsSeeking) return; // drag already shows seek time, no need for tooltip
-
-            const activeEl = this.player.activeElement;
-            const duration = activeEl.duration;
-
             const rect = progressBar.getBoundingClientRect();
             const pos = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-
-            seekTooltip.textContent = formatTime(pos * duration);
-            seekTooltip.style.left = `${e.clientX - rect.left}px`;
-            seekTooltip.style.opacity = `1`;
-        });
-
-        progressBar.addEventListener('mouseleave', () => {
-            seekTooltip.style.opacity = `0`;
+            progressBar.style.setProperty('--hover', `${pos * 100}%`);
+            if (!isFsSeeking) placeFsTooltip(pos, this.player.activeElement.duration);
         });
 
         document.addEventListener('mousemove', (e) => {
@@ -2274,6 +2279,7 @@ export class UIRenderer {
                     void this.player.seekTo(lastFsSeekPosition * activeEl.duration, { resume: wasFsPlaying });
                 }
                 isFsSeeking = false;
+                progressBar.classList.remove('is-scrubbing');
             }
         });
 
@@ -2284,6 +2290,7 @@ export class UIRenderer {
                     void this.player.seekTo(lastFsSeekPosition * activeEl.duration, { resume: wasFsPlaying });
                 }
                 isFsSeeking = false;
+                progressBar.classList.remove('is-scrubbing');
             }
         });
 
@@ -3358,7 +3365,10 @@ export class UIRenderer {
                 escapeHtml(track.title),
                 'card-image',
                 'lazy',
-                track.videoUrl || track.album?.videoCoverUrl
+                track.videoUrl || track.album?.videoCoverUrl,
+                false,
+                'album',
+                track
             ),
             actionButtonsHTML: `
                 <button class="like-btn card-like-btn" data-action="toggle-like" data-type="${likeType}" title="Add to Liked">
