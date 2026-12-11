@@ -9,7 +9,6 @@ import {
     normalizeQualityToken,
 } from './utils.js';
 import { probeStream, servedBadgeHTML } from './stream-badge.js';
-import { reportPlayback } from './source-picker.js';
 import {
     queueManager,
     replayGainSettings,
@@ -1288,13 +1287,17 @@ export class Player {
                 }
 
                 // Manifest ReplayGain: prefer it, supplement with track info if needed
-                const cachedPreload = this.preloadCache.get(track.id);
+                const retry = this.listenRetry?.id === track.id ? this.listenRetry.attempt : 0;
+                const cachedPreload = retry ? null : this.preloadCache.get(track.id);
                 const cachedStreamInfo = preparedPlayback ? null : cachedPreload;
                 const streamInfoPromise = preparedPlayback?.streamInfo
                     ? Promise.resolve(preparedPlayback.streamInfo)
                     : cachedStreamInfo
                       ? Promise.resolve({ ...cachedStreamInfo, url: withPlaybackSession(cachedStreamInfo.url) })
-                      : this.api.getStreamUrl(track.id, this.quality, { track });
+                      : this.api.getStreamUrl(track.id, this.quality, {
+                            track,
+                            attempt: retry,
+                        });
 
                 // We only need the legacy track info if we missed getting ReplayGain from the manifest endpoint
                 let resolvedStreamInfo = await streamInfoPromise;
@@ -1456,6 +1459,25 @@ export class Player {
             if (this.currentTrack?.id !== track.id || this.midPlayRecovery !== rec) return;
             void this.playTrackFromQueue(rec.pos);
         }, delay);
+        return true;
+    }
+
+    failover(element, reason) {
+        const track = this.currentTrack;
+        const failed = this.currentStreamInfo;
+        if (!track || track.isLocal || !failed?.listenId) return false;
+        const attempt = (failed.attempt || 0) + 1;
+        if (attempt > 3) return false;
+        this.listenRetry = { id: track.id, attempt };
+        this.preloadCache.delete(track.id);
+        for (const c of [this.api, this.api?.tracksStreamerAPI]) {
+            for (const k of [...(c?.streamCache?.keys?.() || [])]) {
+                if (String(k).includes(String(track.id))) c.streamCache.delete(k);
+            }
+        }
+        console.warn(`${reason}, trying another source`);
+        this.setBuffering(true);
+        void this.playTrackFromQueue(element?.currentTime || 0, 0, false, { preserveGestureToken: true });
         return true;
     }
 
@@ -2608,7 +2630,7 @@ export class Player {
         if (!streamInfo || track.isLocal) return;
         this.updateNowPlayingTitle(track);
         if (streamInfo.playbackType !== 'direct' && streamInfo.playbackType) return;
-        const probed = probeStream(streamInfo.url, streamInfo.sourceUrl || streamInfo.url).then((probe) => {
+        void probeStream(streamInfo.url, streamInfo.sourceUrl || streamInfo.url).then((probe) => {
             if (!probe || this.currentStreamInfo !== streamInfo) return probe;
             Object.assign(streamInfo, probe, {
                 bitrateKbps: probe.bitrateKbps || (probe.lossless ? null : streamInfo.bitrateKbps),
@@ -2617,18 +2639,6 @@ export class Player {
             this.updateNowPlayingTitle(track);
             return probe;
         });
-        const el = this.activeElement;
-        if (!el || !streamInfo.pickId || streamInfo.reported) return;
-        const startedAt = performance.now();
-        const onPlaying = () => {
-            el.removeEventListener('playing', onPlaying);
-            if (this.currentStreamInfo !== streamInfo) return;
-            const ms = Math.round(performance.now() - startedAt);
-            void probed.then((probe) =>
-                reportPlayback(streamInfo, true, { ms, lossless: probe ? probe.lossless : undefined })
-            );
-        };
-        el.addEventListener('playing', onPlaying);
     }
 
     updateMediaSession(track) {
