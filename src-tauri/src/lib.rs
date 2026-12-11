@@ -5,7 +5,7 @@ use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use serde_json::{json, Value};
 use std::{
     io::{Read, Write},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use tauri::{
     menu::{Menu, MenuItem},
@@ -290,6 +290,53 @@ fn discord_update_song(
     );
 }
 
+#[tauri::command]
+async fn oauth_open(app: tauri::AppHandle, url: String) -> Result<Option<String>, String> {
+    let target = tauri::Url::parse(&url).map_err(|e| e.to_string())?;
+    if target.scheme() != "https" {
+        return Err("invalid url".into());
+    }
+    if let Some(w) = app.get_webview_window("oauth") {
+        let _ = w.destroy();
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+    let tx = Arc::new(Mutex::new(Some(tx)));
+    let nav = tx.clone();
+    let handle = app.clone();
+    let window = WebviewWindowBuilder::new(&app, "oauth", WebviewUrl::External(target))
+        .title("Sign in")
+        .inner_size(520.0, 760.0)
+        .center()
+        .on_navigation(move |u| {
+            if u.scheme() != "monochrome" {
+                return true;
+            }
+            if let Some(s) = nav.lock().unwrap().take() {
+                let _ = s.send(Some(u.to_string()));
+            }
+            let h = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Some(w) = h.get_webview_window("oauth") {
+                    let _ = w.destroy();
+                }
+            });
+            false
+        })
+        .build()
+        .map_err(|e| e.to_string())?;
+    let closed = tx.clone();
+    window.on_window_event(move |e| {
+        if let tauri::WindowEvent::Destroyed = e {
+            if let Some(s) = closed.lock().unwrap().take() {
+                let _ = s.send(None);
+            }
+        }
+    });
+    tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten())
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -301,6 +348,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             greet,
             discord_update_song,
+            oauth_open,
             audio::audio_init,
             audio::audio_load,
             audio::audio_load_bytes,
