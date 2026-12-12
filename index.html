@@ -507,7 +507,7 @@
                     <div class="setting-item pl-row">
                         <div class="info">
                             <span class="label">Public</span>
-                            <span class="description">Anyone with the link can view it.</span>
+                            <span class="description" id="playlist-public-desc">Anyone with the link can view it.</span>
                         </div>
                         <label class="toggle-switch">
                             <input type="checkbox" id="playlist-public-toggle" />
@@ -1623,6 +1623,12 @@
                                     <use svg="!lucide/hand-heart.svg" size="24" />
                                     <span>Donate</span>
                                 </a>
+                                <div id="sidebar-donate-goal-container" class="sidebar-donate-goal">
+                                    <div class="sidebar-donate-goal-track">
+                                        <div id="sidebar-donate-goal-progress" class="sidebar-donate-goal-fill"></div>
+                                    </div>
+                                    <span id="sidebar-donate-goal-text">0%</span>
+                                </div>
                             </li>
                             <li class="nav-item" id="sidebar-nav-settings">
                                 <a href="/settings">
@@ -5714,314 +5720,120 @@
                     </div>
                 </div>
                 <div id="page-donate" class="page">
-                    <div class="donate-page-wrapper">
-                        <h2 class="section-title donate-page-title">Support Monochrome</h2>
-                        <p class="donate-page-desc">
-                            If Monochrome has been useful to you and you're able to, consider making a donation. It
-                            helps pay for the server and domain, and you get to support us :)
-                        </p>
-                        <div class="donate-actions" id="donate-actions">
-                            <a class="btn-primary donate-card-btn" id="donate-card-btn" href="/donate/card"
-                                >Donate with card</a
-                            >
-                            <button type="button" class="btn-primary donate-crypto-btn" id="donate-crypto-btn">
-                                Donate with crypto
-                            </button>
-                        </div>
-                        <div class="donate-crypto-section" id="donate-crypto-section" hidden>
-                            <h3 class="donate-crypto-title">Pay with crypto</h3>
-                            <p class="donate-crypto-subtitle">Tap any address to copy it to your clipboard.</p>
-                            <div class="donate-crypto-list" id="donate-crypto-list">
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Monero (XMR)"
-                                    data-address="84QSJs6sq1GSS6f3HFL1Yc6QK3f73867aQduTnaxGdcvXTkpnduaU16f98akdwRo6HdPYfoNwn1GJijc3iLfGXhd5MLcfsk"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Monero (XMR)</span>
-                                        <span class="crypto-wallet-addr"
-                                            >84QSJs6sq1GSS6f3HFL1Yc6QK3f73867aQduTnaxGdcvXTkpnduaU16f98akdwRo6HdPYfoNwn1GJijc3iLfGXhd5MLcfsk</span
-                                        >
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Bitcoin (Active)"
-                                    data-address="bc1qzl0kznz3xxdpmz2m77qe3mx8ds06tcvm7pk2t4"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Bitcoin · Active</span>
-                                        <span class="crypto-wallet-addr"
-                                            >bc1qzl0kznz3xxdpmz2m77qe3mx8ds06tcvm7pk2t4</span
-                                        >
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Bitcoin (P2WPKH)"
-                                    data-address="bc1qf7elcxp394a7ly5pgqg0wsetzkkqn2xrlzpeh2"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Bitcoin · P2WPKH</span>
-                                        <span class="crypto-wallet-addr"
-                                            >bc1qf7elcxp394a7ly5pgqg0wsetzkkqn2xrlzpeh2</span
-                                        >
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Bitcoin (P2PKH)"
-                                    data-address="1NnLbNBH8RcTfbfEpZyf1iW1ezXv3XBAQR"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Bitcoin · P2PKH</span>
-                                        <span class="crypto-wallet-addr">1NnLbNBH8RcTfbfEpZyf1iW1ezXv3XBAQR</span>
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Bitcoin (P2SH)"
-                                    data-address="3J3YpbRZtX7exyt962s5zbC9PMGQhZ4B7j"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Bitcoin · P2SH</span>
-                                        <span class="crypto-wallet-addr">3J3YpbRZtX7exyt962s5zbC9PMGQhZ4B7j</span>
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Bitcoin (P2TR)"
-                                    data-address="bc1p87xf6f8tnsnlt0tjkj9suysyq72kxz4a8fprgynggxk6p9mcr3wq5rhd43"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Bitcoin · P2TR (Taproot)</span>
-                                        <span class="crypto-wallet-addr"
-                                            >bc1p87xf6f8tnsnlt0tjkj9suysyq72kxz4a8fprgynggxk6p9mcr3wq5rhd43</span
-                                        >
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Bitcoin (P2WSH)"
-                                    data-address="bc1q6luyymmww83d260925g6cvy8qjy4y4djg40cgqjcqszs9upes3xsy9nt6m"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Bitcoin · P2WSH</span>
-                                        <span class="crypto-wallet-addr"
-                                            >bc1q6luyymmww83d260925g6cvy8qjy4y4djg40cgqjcqszs9upes3xsy9nt6m</span
-                                        >
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Bitcoin (Silent Payments)"
-                                    data-address="sp1qq0wnt8ehzg9hes4kyc23s5h4mc0gcr69fp6clm4m5yjuc78v0as4xq5j3wz03v9jw4yslcmue7xy7ek80sm3lnw8eq7ce9tkjfs3d0rj3yhj6lw6"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Bitcoin · Silent Payments</span>
-                                        <span class="crypto-wallet-addr"
-                                            >sp1qq0wnt8ehzg9hes4kyc23s5h4mc0gcr69fp6clm4m5yjuc78v0as4xq5j3wz03v9jw4yslcmue7xy7ek80sm3lnw8eq7ce9tkjfs3d0rj3yhj6lw6</span
-                                        >
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Bitcoin Lightning"
-                                    data-address="oblongbalinese7350@cake.cash"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Bitcoin · Lightning</span>
-                                        <span class="crypto-wallet-addr">oblongbalinese7350@cake.cash</span>
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Litecoin (Active)"
-                                    data-address="ltc1qt9jspfdwcgas9q4sf5q9ajn7x9ka8mfywsehrr"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Litecoin · Active</span>
-                                        <span class="crypto-wallet-addr"
-                                            >ltc1qt9jspfdwcgas9q4sf5q9ajn7x9ka8mfywsehrr</span
-                                        >
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Litecoin (P2WPKH)"
-                                    data-address="ltc1qqtsdhlae2rm67avrw7eal57j77845lz5kvz6qj"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Litecoin · P2WPKH</span>
-                                        <span class="crypto-wallet-addr"
-                                            >ltc1qqtsdhlae2rm67avrw7eal57j77845lz5kvz6qj</span
-                                        >
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Litecoin (MWEB)"
-                                    data-address="ltcmweb1qq06pgdyw2xlwy64vhz3l903kmp84j0qgx9nu7er8ckr6tp2289r9sqe9ntqyzyd2usf298ln5cvpfc7wccsys320ajr5sx8hfy43eut74c2jae4c"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Litecoin · MWEB</span>
-                                        <span class="crypto-wallet-addr"
-                                            >ltcmweb1qq06pgdyw2xlwy64vhz3l903kmp84j0qgx9nu7er8ckr6tp2289r9sqe9ntqyzyd2usf298ln5cvpfc7wccsys320ajr5sx8hfy43eut74c2jae4c</span
-                                        >
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="EVM address"
-                                    data-address="0x078A47E9bbe2e0D7aEb2B2B09302ceB2af964593"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name"
-                                            >Ethereum / EVM · ETH · BNB · Polygon · Base · Arbitrum</span
-                                        >
-                                        <span class="crypto-wallet-addr"
-                                            >0x078A47E9bbe2e0D7aEb2B2B09302ceB2af964593</span
-                                        >
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Solana (SOL)"
-                                    data-address="2zdNcs4Uu2377Nzjc8P91qH7hHiyQs8E1f27A6icUSKx"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Solana (SOL)</span>
-                                        <span class="crypto-wallet-addr"
-                                            >2zdNcs4Uu2377Nzjc8P91qH7hHiyQs8E1f27A6icUSKx</span
-                                        >
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Zcash (ZEC)"
-                                    data-address="u120zcwxlt9azs36d07uafdnj7fzsa62stwuk4f2eruk272e8he0czxvyjquakhp968mvm0tuzmqx6ln7c5k3qdw2qem2ypk4p6s3hgczx"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Zcash (ZEC)</span>
-                                        <span class="crypto-wallet-addr"
-                                            >u120zcwxlt9azs36d07uafdnj7fzsa62stwuk4f2eruk272e8he0czxvyjquakhp968mvm0tuzmqx6ln7c5k3qdw2qem2ypk4p6s3hgczx</span
-                                        >
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Tron (TRX)"
-                                    data-address="TQU2kovh58VnnPr1PUjZUhNY2a3UfM4ERh"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Tron (TRX)</span>
-                                        <span class="crypto-wallet-addr">TQU2kovh58VnnPr1PUjZUhNY2a3UfM4ERh</span>
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Dogecoin (DOGE)"
-                                    data-address="DNpErVMo3yPM6UFAStSfWuBbHPvUwx95D9"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Dogecoin (DOGE)</span>
-                                        <span class="crypto-wallet-addr">DNpErVMo3yPM6UFAStSfWuBbHPvUwx95D9</span>
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Bitcoin Cash (BCH)"
-                                    data-address="bitcoincash:qzg8j4ddjew3ptcr9g503qk0345kdr332s5jmrzeym"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Bitcoin Cash (BCH)</span>
-                                        <span class="crypto-wallet-addr"
-                                            >bitcoincash:qzg8j4ddjew3ptcr9g503qk0345kdr332s5jmrzeym</span
-                                        >
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="crypto-wallet"
-                                    data-label="Nano (XNO)"
-                                    data-address="nano_1qfmbi1b9tzocx9socbffy7z6te6r7z75byc7ofpfpqjpbfb1i3eaqe3etjz"
-                                >
-                                    <span class="crypto-wallet-meta">
-                                        <span class="crypto-wallet-name">Nano (XNO)</span>
-                                        <span class="crypto-wallet-addr"
-                                            >nano_1qfmbi1b9tzocx9socbffy7z6te6r7z75byc7ofpfpqjpbfb1i3eaqe3etjz</span
-                                        >
-                                    </span>
-                                    <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                <div id="page-donate-card" class="page">
-                    <div class="donate-page-wrapper donate-card-page">
-                        <a class="donate-card-back" href="/donate">&larr; Back</a>
-                        <h2 class="section-title donate-page-title">Donate with card</h2>
-                        <p class="donate-page-desc">
-                            Support Monochrome by donating via gift card. You may send us any sort of common gift card;
-                            however, we prefer Razer and Apple gift cards as they are easiest for us to use.
-                        </p>
+                    <div class="dn">
+                        <header class="dn-hero">
+                            <h2 class="dn-title">Support Monochrome</h2>
+                            <p class="dn-lede">
+                                Monochrome is free and ad-free. Donations keep the servers and domain running.
+                            </p>
+                        </header>
 
-                        <div class="donate-card-tabs" role="tablist">
-                            <button type="button" class="donate-card-tab active" data-tab="razer" role="tab">
-                                Razer gift card
+                        <section class="dn-card dn-goal" aria-label="Donation goal">
+                            <div class="dn-goal-top">
+                                <div>
+                                    <div class="dn-goal-raised" id="donate-goal-raised">$0.00</div>
+                                    <div class="dn-goal-target" id="donate-goal-target">raised of $1,000.00 goal</div>
+                                </div>
+                                <div class="dn-goal-pct" id="donate-goal-percent">0%</div>
+                            </div>
+                            <div class="dn-goal-track"><div class="dn-goal-fill" id="donate-goal-progress"></div></div>
+                            <div class="dn-supporters" id="donate-supporters" hidden></div>
+                        </section>
+
+                        <div class="dn-methods" role="tablist" aria-label="Payment method">
+                            <button
+                                type="button"
+                                class="dn-method active"
+                                role="tab"
+                                data-method="crypto"
+                                aria-selected="true"
+                            >
+                                <use svg="!lucide/bitcoin.svg" size="20" class="dn-method-icon" />
+                                <span class="dn-method-text">
+                                    <span class="dn-method-name">Crypto</span>
+                                    <span class="dn-method-sub">Preferred</span>
+                                </span>
                             </button>
-                            <button type="button" class="donate-card-tab" data-tab="apple" role="tab">
-                                Apple gift card
+                            <button type="button" class="dn-method" role="tab" data-method="card" aria-selected="false">
+                                <use svg="!lucide/gift.svg" size="20" class="dn-method-icon" />
+                                <span class="dn-method-text">
+                                    <span class="dn-method-name">Card</span>
+                                    <span class="dn-method-sub">Pay via a credit or debit card</span>
+                                </span>
                             </button>
                         </div>
-                        <div class="donate-card-panel active" data-panel="razer">
-                            <ol class="donate-card-steps">
+
+                        <section class="dn-card dn-panel active" data-panel="crypto" role="tabpanel">
+                            <ol class="dn-steps" id="donate-steps"></ol>
+                            <form class="dn-form" id="donate-form" novalidate>
+                                <div class="dn-field">
+                                    <span class="dn-label" id="donate-coin-label">Coin</span>
+                                    <select id="donate-coin" hidden></select>
+                                    <div class="dn-coin" id="donate-coin-picker">
+                                        <button
+                                            type="button"
+                                            class="dn-input dn-coin-btn"
+                                            aria-haspopup="listbox"
+                                            aria-expanded="false"
+                                            aria-labelledby="donate-coin-label"
+                                            disabled
+                                        >
+                                            <span class="dn-coin-current">Loading coins…</span>
+                                            <use svg="!lucide/chevron-down.svg" size="16" class="dn-coin-chevron" />
+                                        </button>
+                                        <ul
+                                            class="dn-coin-list"
+                                            role="listbox"
+                                            aria-labelledby="donate-coin-label"
+                                            hidden
+                                        ></ul>
+                                    </div>
+                                </div>
+                                <p class="dn-min" id="donate-min"></p>
+                                <label class="dn-field">
+                                    <span class="dn-label">Message <em>optional</em></span>
+                                    <textarea id="donate-message" class="dn-input" maxlength="500" rows="2"></textarea>
+                                </label>
+                                <label class="dn-field">
+                                    <span class="dn-label">Discord username or ID <em>optional</em></span>
+                                    <input
+                                        id="donate-discord"
+                                        class="dn-input"
+                                        type="text"
+                                        maxlength="64"
+                                        autocomplete="off"
+                                        placeholder="You will receive the donor role and be credited"
+                                    />
+                                </label>
+                                <p class="dn-error" role="alert"></p>
+                                <button type="submit" class="btn-primary dn-submit" id="donate-submit">Continue</button>
+                            </form>
+                            <div class="dn-pay" id="donate-pay" hidden></div>
+                        </section>
+
+                        <section class="dn-card dn-panel" data-panel="card" role="tabpanel">
+                            <p class="dn-intro">
+                                You can support Monochrome through traditional payment methods (credit/debit card) by
+                                purchasing a gift card and sending it to us. We accept any sort of mainstream gift card;
+                                however, Apple and Razer gift cards have the lowest processing fees. We are able to use
+                                these gift cards to pay for servers through our partners.
+                            </p>
+                            <div class="dn-seg" role="tablist" aria-label="Gift card type">
+                                <button type="button" class="dn-seg-btn active" data-gift="razer" role="tab">
+                                    Razer
+                                </button>
+                                <button type="button" class="dn-seg-btn" data-gift="apple" role="tab">Apple</button>
+                            </div>
+                            <ol class="dn-guide active" data-guide="razer">
                                 <li>
-                                    Go to
+                                    Open
                                     <a href="https://www.razer.com/gift-cards" target="_blank" rel="noopener noreferrer"
                                         >razer.com/gift-cards</a
-                                    >, scroll down to <strong>Razer Gift Card (eGift)</strong>, pick an amount and click
-                                    <strong>Add to cart</strong>. Amounts are $10, $20, $50, $100, $200 or $500. For
-                                    anything in between, add several smaller cards (e.g. 3 &times; $10 for $30).
+                                    >, find <strong>Razer Gift Card (eGift)</strong>, pick an amount and click
+                                    <strong>Add to cart</strong>. Cards come in $10, $20, $50, $100, $200 and $500;
+                                    combine smaller ones for other amounts.
                                     <img
-                                        class="donate-card-shot"
+                                        class="dn-shot"
                                         src="/images/donate/razer-1.webp"
                                         alt="Razer Gift Card (eGift) section with amount picker and Add to cart button"
                                         loading="lazy"
@@ -6031,18 +5843,16 @@
                                 <li>
                                     Click <strong>Checkout</strong> and pay with your card.
                                     <img
-                                        class="donate-card-shot"
+                                        class="dn-shot"
                                         src="/images/donate/razer-2.webp"
                                         alt="Razer cart with Checkout button highlighted"
                                         loading="lazy"
                                         decoding="async"
                                     />
                                 </li>
-                                <li>Submit the gift card code(s) using the form below.</li>
+                                <li>Send us the code(s) below.</li>
                             </ol>
-                        </div>
-                        <div class="donate-card-panel" data-panel="apple">
-                            <ol class="donate-card-steps">
+                            <ol class="dn-guide" data-guide="apple">
                                 <li>
                                     Open the
                                     <a
@@ -6054,47 +5864,41 @@
                                     and pick an amount.
                                 </li>
                                 <li>
-                                    Under <strong>Delivery</strong>, make sure to select
-                                    <strong>Shareable link</strong>. Leave the gift message empty and put any name you
-                                    like in <strong>Your name</strong>. We won't read either.
+                                    Under <strong>Delivery</strong>, choose <strong>Shareable link</strong>. Leave the
+                                    gift message empty and use any name; we won't read either.
                                     <img
-                                        class="donate-card-shot"
+                                        class="dn-shot"
                                         src="/images/donate/apple-1.webp"
                                         alt="Amazon delivery options with Shareable link selected"
                                         loading="lazy"
                                         decoding="async"
                                     />
                                 </li>
-                                <li>
-                                    Check out with your card. The link shows up in your Amazon Order Details within a
-                                    few minutes.
-                                </li>
-                                <li>Submit the link using the form below.</li>
+                                <li>Check out. The link shows up in your Amazon order details within a few minutes.</li>
+                                <li>Send us the link below.</li>
                             </ol>
-                        </div>
+                            <div class="dn-send">
+                                <a
+                                    class="btn-primary dn-submit"
+                                    href="https://cryptpad.disroot.org/form/#/2/form/view/n9jhTU0PlDwn9cK9Gz64YOmoTtdSoOMqM85BECSPOp8"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                >
+                                    Submit gift card
+                                    <use svg="!lucide/external-link.svg" size="16" />
+                                </a>
+                                <button type="button" class="dn-row" data-copy="waves@disroot.org" data-label="Email">
+                                    <span class="dn-row-label">Or email it to</span>
+                                    <span class="dn-row-value">waves@disroot.org</span>
+                                    <use svg="!lucide/copy.svg" size="16" class="dn-row-icon" />
+                                </button>
+                                <p class="dn-note dn-note-sm">
+                                    Include your Discord username to be credited and get the Donor role.
+                                </p>
+                            </div>
+                        </section>
 
-                        <a
-                            class="btn-primary donate-card-submit"
-                            href="https://cryptpad.disroot.org/form/#/2/form/view/n9jhTU0PlDwn9cK9Gz64YOmoTtdSoOMqM85BECSPOp8"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            >Submit gift card</a
-                        >
-                        <p class="donate-card-alt">Or email it to us instead:</p>
-                        <div class="donate-crypto-list" id="donate-card-list">
-                            <button
-                                type="button"
-                                class="crypto-wallet"
-                                data-label="Email"
-                                data-address="waves@disroot.org"
-                            >
-                                <span class="crypto-wallet-meta">
-                                    <span class="crypto-wallet-name">Email</span>
-                                    <span class="crypto-wallet-addr">waves@disroot.org</span>
-                                </span>
-                                <use svg="!lucide/copy.svg" size="18" class="crypto-wallet-copy-icon" />
-                            </button>
-                        </div>
+                        <section class="dn-card dn-history" id="donate-history" hidden></section>
                     </div>
                 </div>
                 <div id="page-reset-password" class="page">

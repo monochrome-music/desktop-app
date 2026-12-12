@@ -373,6 +373,20 @@ export function extractTracksSuggestions(results, query) {
     return suggestions;
 }
 
+const VERSION_TAGS =
+    /\b(live|en vivo|ao vivo|remix|acoustic|instrumental|karaoke|demo|sped up|slowed|nightcore|a ?cappella|cover)\b/g;
+
+const versionTags = (title) =>
+    new Set(
+        (
+            String(title || '')
+                .toLowerCase()
+                .match(VERSION_TAGS) || []
+        ).map((t) => t.replace(/\s+/g, ' '))
+    );
+
+const seconds = (d) => (d > 1000 ? Math.round(d / 1000) : Math.round(d || 0));
+
 export function scoreTrackCandidate(candidate, target) {
     if (!candidate || !target) return 0;
 
@@ -381,6 +395,12 @@ export function scoreTrackCandidate(candidate, target) {
     if (targetIsrc && candidateIsrc && targetIsrc === candidateIsrc) {
         return 200;
     }
+
+    const wanted = versionTags(target.title);
+    if ([...versionTags(candidate.title)].some((t) => !wanted.has(t))) return 0;
+    const targetDur = seconds(target.duration);
+    const candDur = seconds(candidate.duration);
+    if (targetDur > 0 && candDur > 0 && Math.abs(targetDur - candDur) > Math.max(10, targetDur * 0.05)) return 0;
 
     let score = 0;
     const targetTitleClean = cleanString(target.title);
@@ -406,10 +426,6 @@ export function scoreTrackCandidate(candidate, target) {
             score += 50;
         }
     }
-
-    const targetDur = target.duration > 1000 ? Math.round(target.duration / 1000) : Math.round(target.duration || 0);
-    const candDur =
-        candidate.duration > 1000 ? Math.round(candidate.duration / 1000) : Math.round(candidate.duration || 0);
 
     if (targetDur > 0 && candDur > 0) {
         const diff = Math.abs(targetDur - candDur);
@@ -1037,49 +1053,36 @@ export class TracksStreamerAPI {
             }
         }
 
+        const match = await this.findTrackMatch(inputTrack);
+        const resolvedTrackId = match ? match.tracksTrackId || match.trackId : null;
+        this.resolutionCache.set(resKey, resolvedTrackId);
+        if (!resolvedTrackId) return null;
+        if (inputTrack) inputTrack.tracksTrackId = resolvedTrackId;
+        return this.getStreamUrl(resolvedTrackId, quality, { track: inputTrack || match });
+    }
+
+    async findTrackMatch(inputTrack) {
         const title = inputTrack?.title;
         const artist =
             inputTrack?.artist?.name ||
             inputTrack?.artists?.[0]?.name ||
             (typeof inputTrack?.artist === 'string' ? inputTrack.artist : '');
-
         if (!title) return null;
-
         const searchQuery = `${artist} ${title}`.trim();
-        if (!searchQuery) return null;
-
         try {
             const searchResult = await this.searchTracks(searchQuery, { limit: 6 });
-            const candidates = searchResult.items || [];
-            if (candidates.length === 0) {
-                this.resolutionCache.set(resKey, null);
-                return null;
-            }
-
             let bestCandidate = null;
             let bestScore = 0;
-
-            for (const candidate of candidates) {
+            for (const candidate of searchResult.items || []) {
                 const score = scoreTrackCandidate(candidate, inputTrack);
                 if (score > bestScore) {
                     bestScore = score;
                     bestCandidate = candidate;
                 }
             }
-
-            if (bestCandidate && bestScore >= 85) {
-                const resolvedTrackId = bestCandidate.tracksTrackId || bestCandidate.trackId;
-                this.resolutionCache.set(resKey, resolvedTrackId);
-                if (inputTrack) {
-                    inputTrack.tracksTrackId = resolvedTrackId;
-                }
-                return this.getStreamUrl(resolvedTrackId, quality, { track: inputTrack || bestCandidate });
-            }
-
-            this.resolutionCache.set(resKey, null);
-            return null;
+            return bestCandidate && bestScore >= 85 ? bestCandidate : null;
         } catch (error) {
-            console.warn('[TracksStreamerAPI] Failed to resolve track stream:', error);
+            console.warn('[TracksStreamerAPI] Failed to resolve track:', error);
             return null;
         }
     }

@@ -1,0 +1,488 @@
+import { AUTH_BASE_URL } from './accounts/config.js';
+import { showNotification } from './downloads.js';
+import { escapeHtml } from './utils.js';
+
+const API = `${AUTH_BASE_URL}/api/donations`;
+const PENDING_KEY = 'monochrome-pending-donation';
+const HISTORY_KEY = 'monochrome-donations';
+const DONE = ['confirmed', 'sending', 'finished', 'partially_paid'];
+const DEAD = ['failed', 'refunded', 'expired'];
+const STEPS = ['Details', 'Send', 'Confirming', 'Received'];
+
+let coins = null;
+let pollTimer = null;
+let tickTimer = null;
+let bound = false;
+const cache = new Map();
+
+const $ = (id) => document.getElementById(id);
+
+const fmt = (n) =>
+    Number(n)
+        .toFixed(8)
+        .replace(/\.?0+$/, '');
+
+const usd = (n) => Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+
+async function api(path = '', init) {
+    const res = await fetch(`${API}${path}`, init);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw Object.assign(new Error(data.message || 'Something went wrong. Try again.'), { data });
+    return data;
+}
+
+export async function loadDonateGoal() {
+    let g;
+    try {
+        g = await api('/goal');
+    } catch {
+        return;
+    }
+    const pct = Math.max(0, Math.min(100, Number(g.percent) || 0));
+    const set = (id, fn) => {
+        const el = $(id);
+        if (el) fn(el);
+    };
+    set('donate-goal-percent', (el) => (el.textContent = `${pct.toFixed(pct < 10 ? 1 : 0)}%`));
+    set('donate-goal-progress', (el) => (el.style.width = `${pct}%`));
+    set('donate-goal-raised', (el) => (el.textContent = usd(g.raised)));
+    set('donate-goal-target', (el) => {
+        const n = Number(g.count) || 0;
+        el.textContent = `raised of ${usd(g.goal)} goal${n ? ` · ${n} donation${n === 1 ? '' : 's'}` : ''}`;
+    });
+    set('sidebar-donate-goal-text', (el) => (el.textContent = `${pct.toFixed(0)}%`));
+    set('sidebar-donate-goal-progress', (el) => (el.style.width = `${pct}%`));
+    set('donate-supporters', (el) => {
+        const seen = new Set();
+        const people = (g.supporters || []).filter((s) => {
+            const key = s.id || s.name;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        });
+        el.hidden = !people.length;
+        el.innerHTML = people.length
+            ? `<span class="dn-supporters-label">Thanks to</span>${people
+                  .map(
+                      (p) =>
+                          `<span class="dn-supporter">${
+                              p.avatar
+                                  ? `<img src="${escapeHtml(p.avatar)}" alt="" loading="lazy" />`
+                                  : `<span class="dn-supporter-initial">${escapeHtml((p.name || '?')[0].toUpperCase())}</span>`
+                          }${escapeHtml(p.name)}</span>`
+                  )
+                  .join('')}`
+            : '';
+    });
+}
+
+function renderSteps(at, failed = false) {
+    const el = $('donate-steps');
+    if (!el) return;
+    el.innerHTML = STEPS.map((s, i) => {
+        const cls = failed && i === at ? 'failed' : i < at || at === STEPS.length ? 'done' : i === at ? 'active' : '';
+        return `<li class="${cls}"><span class="dn-step-dot"></span>${s}</li>`;
+    }).join('');
+}
+
+function selected() {
+    return coins?.find((c) => c.code === $('donate-coin')?.value);
+}
+
+function renderMin() {
+    const c = selected();
+    const hint = $('donate-min');
+    if (!c || !hint) return;
+    hint.innerHTML = `Send at least <b>${fmt(c.min)} ${escapeHtml(c.code.toUpperCase())}</b>${
+        c.minUsd ? ` (≈ ${usd(c.minUsd)})` : ''
+    }`;
+}
+
+const ICONS = { usdttrc20: 'usdt', usdterc20: 'usdt', usdtsol: 'usdt', usdcsol: 'usdc', bnbbsc: 'bnb' };
+const NETWORKS = { usdttrc20: 'trx', usdterc20: 'eth', usdtsol: 'sol', usdcsol: 'sol', usdc: 'eth' };
+
+function coinIcon(code) {
+    const net = NETWORKS[code];
+    return `<span class="dn-coin-icon"><img src="/images/crypto/${ICONS[code] || code}.svg" alt="" />${
+        net ? `<img class="dn-coin-net" src="/images/crypto/${net}.svg" alt="" />` : ''
+    }</span>`;
+}
+
+function coinLabel(c) {
+    return `${coinIcon(c.code)}<span class="dn-coin-name">${escapeHtml(c.name)}</span><span class="dn-coin-code">${escapeHtml(
+        c.code.replace(/(trc20|erc20|sol|bsc)$/, '').toUpperCase() || c.code.toUpperCase()
+    )}</span>`;
+}
+
+function renderPicker() {
+    const picker = $('donate-coin-picker');
+    const c = selected();
+    if (!picker || !c) return;
+    picker.querySelector('.dn-coin-current').innerHTML = coinLabel(c);
+    picker
+        .querySelectorAll('[data-coin]')
+        .forEach((li) => li.setAttribute('aria-selected', String(li.dataset.coin === c.code)));
+}
+
+function togglePicker(open) {
+    const picker = $('donate-coin-picker');
+    if (!picker) return;
+    const btn = picker.querySelector('.dn-coin-btn');
+    const list = picker.querySelector('.dn-coin-list');
+    const show = open ?? list.hidden;
+    list.hidden = !show;
+    btn.setAttribute('aria-expanded', String(show));
+    if (show) list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+}
+
+function pickCoin(code) {
+    const sel = $('donate-coin');
+    sel.value = code;
+    sel.dispatchEvent(new Event('change'));
+    togglePicker(false);
+    $('donate-coin-picker').querySelector('.dn-coin-btn').focus();
+}
+
+async function loadCoins() {
+    const sel = $('donate-coin');
+    const picker = $('donate-coin-picker');
+    if (!sel || coins) return;
+    const btn = picker.querySelector('.dn-coin-btn');
+    btn.disabled = true;
+    try {
+        coins = (await api('/coins')).coins;
+        sel.innerHTML = coins.map((c) => `<option value="${c.code}">${escapeHtml(c.name)}</option>`).join('');
+        picker.querySelector('.dn-coin-list').innerHTML = coins
+            .map(
+                (c) =>
+                    `<li role="option" tabindex="-1" class="dn-coin-opt" data-coin="${escapeHtml(c.code)}">${coinLabel(c)}</li>`
+            )
+            .join('');
+        btn.disabled = false;
+        renderPicker();
+        renderMin();
+    } catch (e) {
+        coins = null;
+        picker.querySelector('.dn-coin-current').textContent = 'Unavailable';
+        $('donate-form').querySelector('.dn-error').textContent = e.message;
+    }
+}
+
+function copyRow(label, value, extra = '') {
+    const v = escapeHtml(String(value));
+    return `<button type="button" class="dn-row ${extra}" data-copy="${v}" data-label="${escapeHtml(label)}">
+        <span class="dn-row-label">${escapeHtml(label)}</span>
+        <span class="dn-row-value">${v}</span>
+        <span class="dn-row-copy">Copy</span>
+    </button>`;
+}
+
+function stage(d) {
+    if (DONE.includes(d.status)) return 4;
+    if (d.status === 'confirming' || d.actuallyPaid > 0) return 2;
+    return 1;
+}
+
+function headline(d) {
+    const code = d.coin.toUpperCase();
+    const got = d.actuallyPaid > 0 ? `${fmt(d.actuallyPaid)} ${code}` : '';
+    if (DONE.includes(d.status)) return ['done', got ? `Received ${got}` : 'Donation received', 'Thank you! 💖'];
+    if (d.status === 'expired') return ['dead', 'Payment expired', 'Nothing arrived before the deadline.'];
+    if (DEAD.includes(d.status)) return ['dead', `Payment ${d.status}`, 'Start a new donation to try again.'];
+    if (stage(d) === 2)
+        return [
+            'progress',
+            got ? `${got} detected` : 'Payment detected',
+            'Waiting for network confirmations. You can close this page and check back any time.',
+        ];
+    return [
+        'waiting',
+        'Waiting for your payment',
+        'This page will automatically update when we detect your donation. This may take a few moments, please be patient.',
+    ];
+}
+
+function readHistory() {
+    try {
+        const list = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+        return Array.isArray(list) ? list.filter((x) => typeof x?.id === 'string') : [];
+    } catch {
+        return [];
+    }
+}
+
+function remember(d) {
+    const list = readHistory().filter((x) => x.id !== d.id);
+    list.unshift({ id: d.id, coin: d.coin, created: d.created });
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, 10)));
+}
+
+function pill(d) {
+    const [kind] = headline(d);
+    const label = DONE.includes(d.status)
+        ? 'Received'
+        : kind === 'dead'
+          ? d.status[0].toUpperCase() + d.status.slice(1)
+          : stage(d) === 2
+            ? 'Confirming'
+            : 'Waiting';
+    return `<span class="dn-pill ${kind}">${label}</span>`;
+}
+
+function renderHistory() {
+    const box = $('donate-history');
+    if (!box) return;
+    const rows = readHistory()
+        .map((x) => cache.get(x.id))
+        .filter(Boolean);
+    box.hidden = !rows.length;
+    const open = localStorage.getItem(PENDING_KEY);
+    box.innerHTML = rows.length
+        ? `<h3 class="dn-section-title">Your donations</h3>${rows
+              .map((d) => {
+                  const code = d.coin.toUpperCase();
+                  const amt = d.actuallyPaid > 0 ? fmt(d.actuallyPaid) : fmt(d.payAmount);
+                  const when = new Date(d.created).toLocaleString([], {
+                      month: 'short',
+                      day: 'numeric',
+                      hour: 'numeric',
+                      minute: '2-digit',
+                  });
+                  return `<button type="button" class="dn-history-row${d.id === open ? ' current' : ''}" data-open="${escapeHtml(d.id)}">
+                    ${coinIcon(d.coin)}<span class="dn-history-amt">${escapeHtml(amt)} ${escapeHtml(code)}</span>
+                    <span class="dn-history-when">${escapeHtml(when)}</span>
+                    ${pill(d)}
+                </button>`;
+              })
+              .join('')}`
+        : '';
+}
+
+async function loadHistory() {
+    const list = readHistory();
+    if (!list.length) return renderHistory();
+    await Promise.all(
+        list.map(async (x) => {
+            try {
+                cache.set(x.id, await api(`/${encodeURIComponent(x.id)}`));
+            } catch (e) {
+                if (e.data?.code === 'NOT_FOUND')
+                    localStorage.setItem(HISTORY_KEY, JSON.stringify(readHistory().filter((y) => y.id !== x.id)));
+            }
+        })
+    );
+    renderHistory();
+}
+
+function renderPayment(d) {
+    const box = $('donate-pay');
+    const form = $('donate-form');
+    if (!box) return;
+    cache.set(d.id, d);
+    renderHistory();
+    form.hidden = true;
+    box.hidden = false;
+    const code = d.coin.toUpperCase();
+    const [kind, title, sub] = headline(d);
+    renderSteps(kind === 'dead' ? 1 : stage(d), kind === 'dead');
+    const min = fmt(d.payAmount);
+    const live = kind === 'waiting' || kind === 'progress';
+    const ends = kind === 'waiting' && d.expires ? new Date(d.expires).getTime() : 0;
+    box.innerHTML = `
+        <div class="dn-status ${kind}">
+            <span class="dn-status-icon"></span>
+            <div>
+                <div class="dn-status-title">${escapeHtml(title)}</div>
+                <div class="dn-status-sub">${escapeHtml(sub)}</div>
+            </div>
+            ${ends ? '<span class="dn-countdown" title="Time left to send"></span>' : ''}
+        </div>
+        ${
+            kind === 'waiting'
+                ? `<p class="dn-note">Please send at least <b>${min} ${escapeHtml(code)}</b> to this ${escapeHtml(
+                      d.coinName || code
+                  )} address${d.extraId ? ' and include the memo' : ''}. Transactions under this minimum limit cannot be processed.</p>
+                   ${copyRow('Address', d.payAddress, 'dn-row-strong')}
+                   ${d.extraId ? copyRow('Memo / tag (required)', d.extraId) : ''}
+                   ${copyRow(`Minimum (${code})`, min)}
+                   <div class="dn-pay-actions">
+                       ${d.walletUri ? `<a class="btn-secondary" href="${escapeHtml(d.walletUri)}">Open in wallet</a>` : ''}
+                       <button type="button" class="btn-secondary" data-act="back">Cancel</button>
+                   </div>
+`
+                : `<div class="dn-pay-actions">
+                       <button type="button" class="${live ? 'btn-secondary' : 'btn-primary'}" data-act="back">${
+                           live ? 'New donation' : 'Donate again'
+                       }</button>
+                   </div>`
+        }`;
+    clearInterval(tickTimer);
+    if (ends) {
+        const el = box.querySelector('.dn-countdown');
+        const tick = () => {
+            const left = Math.max(0, Math.floor((ends - Date.now()) / 1000));
+            const h = Math.floor(left / 3600);
+            const m = Math.floor((left % 3600) / 60);
+            const sec = String(left % 60).padStart(2, '0');
+            el.textContent = h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+            if (!left || !el.isConnected) clearInterval(tickTimer);
+        };
+        tick();
+        tickTimer = setInterval(tick, 1000);
+    }
+    if (kind === 'done') void loadDonateGoal();
+}
+
+function reset() {
+    clearTimeout(pollTimer);
+    clearInterval(tickTimer);
+    localStorage.removeItem(PENDING_KEY);
+    $('donate-pay').hidden = true;
+    $('donate-form').hidden = false;
+    renderSteps(0);
+    renderHistory();
+}
+
+async function poll(id) {
+    clearTimeout(pollTimer);
+    if (localStorage.getItem(PENDING_KEY) !== id) return;
+    let d = null;
+    try {
+        d = await api(`/${encodeURIComponent(id)}`);
+        if (localStorage.getItem(PENDING_KEY) !== id) return;
+        renderPayment(d);
+        if (DONE.includes(d.status) || DEAD.includes(d.status)) return localStorage.removeItem(PENDING_KEY);
+    } catch (e) {
+        if (e.data?.code === 'NOT_FOUND') return reset();
+    }
+    if ($('page-donate')?.classList.contains('active')) {
+        pollTimer = setTimeout(() => poll(id), d && stage(d) === 2 ? 8000 : 5000);
+    }
+}
+
+function openPayment(id) {
+    selectMethod('crypto');
+    localStorage.setItem(PENDING_KEY, id);
+    const d = cache.get(id);
+    if (d) renderPayment(d);
+    void poll(id);
+    $('donate-pay')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+async function submit(e) {
+    e.preventDefault();
+    const c = selected();
+    const err = $('donate-form').querySelector('.dn-error');
+    const btn = $('donate-submit');
+    err.textContent = '';
+    if (!c) return;
+    btn.disabled = true;
+    btn.textContent = 'Creating payment…';
+    try {
+        const d = await api('', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                coin: c.code,
+                message: $('donate-message').value,
+                discord: $('donate-discord').value,
+            }),
+        });
+        remember(d);
+        localStorage.setItem(PENDING_KEY, d.id);
+        renderPayment(d);
+        pollTimer = setTimeout(() => poll(d.id), 5000);
+    } catch (e2) {
+        if (e2.data?.min) {
+            c.min = e2.data.min;
+            renderMin();
+        }
+        err.textContent = e2.message;
+    } finally {
+        btn.disabled = false;
+        btn.textContent = 'Continue';
+    }
+}
+
+export function selectMethod(method) {
+    const page = $('page-donate');
+    if (!page) return;
+    page.querySelectorAll('.dn-method').forEach((b) => {
+        const on = b.dataset.method === method;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-selected', String(on));
+    });
+    page.querySelectorAll('.dn-panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === method));
+    const path = method === 'card' ? '/donate/card' : '/donate';
+    if (location.pathname.startsWith('/donate') && location.pathname !== path) {
+        history.replaceState(history.state, '', path);
+    }
+}
+
+function bind() {
+    const page = $('page-donate');
+    if (bound || !page) return;
+    bound = true;
+    $('donate-form')?.addEventListener('submit', submit);
+    $('donate-coin')?.addEventListener('change', () => {
+        renderPicker();
+        renderMin();
+    });
+    document.addEventListener('click', (e) => {
+        if (!e.target.closest('#donate-coin-picker')) togglePicker(false);
+    });
+    $('donate-coin-picker')?.addEventListener('keydown', (e) => {
+        const opts = [...e.currentTarget.querySelectorAll('[data-coin]')];
+        const list = e.currentTarget.querySelector('.dn-coin-list');
+        if (e.key === 'Escape') return togglePicker(false);
+        if (!['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key)) return;
+        e.preventDefault();
+        if (list.hidden) {
+            togglePicker(true);
+            opts.find((o) => o.getAttribute('aria-selected') === 'true')?.focus();
+            return;
+        }
+        const at = opts.indexOf(document.activeElement);
+        if (e.key === 'Enter' || e.key === ' ') return at >= 0 && pickCoin(opts[at].dataset.coin);
+        opts[Math.max(0, Math.min(opts.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))]?.focus();
+    });
+    page.addEventListener('click', async (e) => {
+        if (e.target.closest('.dn-coin-btn')) return togglePicker();
+        const opt = e.target.closest('[data-coin]');
+        if (opt) return pickCoin(opt.dataset.coin);
+        const method = e.target.closest('.dn-method');
+        if (method) return selectMethod(method.dataset.method);
+        const gift = e.target.closest('[data-gift]');
+        if (gift) {
+            page.querySelectorAll('[data-gift]').forEach((b) => b.classList.toggle('active', b === gift));
+            page.querySelectorAll('[data-guide]').forEach((g) =>
+                g.classList.toggle('active', g.dataset.guide === gift.dataset.gift)
+            );
+            return;
+        }
+        const hist = e.target.closest('[data-open]');
+        if (hist) return openPayment(hist.dataset.open);
+        if (e.target.closest('[data-act="back"]')) return reset();
+        const row = e.target.closest('[data-copy]');
+        if (!row) return;
+        try {
+            await navigator.clipboard.writeText(row.dataset.copy);
+            row.classList.add('copied');
+            setTimeout(() => row.classList.remove('copied'), 1200);
+            showNotification(`${row.dataset.label} copied`);
+        } catch {
+            showNotification('Failed to copy');
+        }
+    });
+}
+
+export function setupDonatePage(method) {
+    bind();
+    void loadDonateGoal();
+    void loadCoins();
+    void loadHistory();
+    const pending = localStorage.getItem(PENDING_KEY);
+    selectMethod(method || (location.pathname === '/donate/card' ? 'card' : 'crypto'));
+    if (pending) void poll(pending);
+    else if ($('donate-pay')?.hidden !== false) renderSteps(0);
+}
