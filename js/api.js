@@ -1,4 +1,5 @@
-import { listenStream, fetchListen, resolveCatalogId } from './source-picker.js';
+import { listenStream, fetchListen, fetchAlternate, resolveCatalogId } from './source-picker.js';
+import { readHedged } from './download-hedge.js';
 import { ensurePlaybackSession, withPlaybackSession } from './playback-session.js';
 import {
     RATE_LIMIT_ERROR_MESSAGE,
@@ -18,8 +19,8 @@ import { loadFfmpeg, FfmpegError, ffmpeg } from './ffmpeg.js';
 import { triggerDownload, applyAudioPostProcessing } from './download-utils.ts';
 import { isCustomFormat } from './ffmpegFormats.ts';
 import { DownloadProgress } from './progressEvents.js';
+import { readBodyWithWatchdog } from './download-stream.js';
 import { resolveDownloadTotalBytes } from './downloadProgressUtils.js';
-import { readableStreamIterator } from './readableStreamIterator.js';
 import { isSourceId, tracksStreamerAPI } from './tracks-api.js';
 import { COVER_PLACEHOLDER, isLegacyCover, legacyCoverUrl } from './covers.js';
 import {
@@ -32,6 +33,9 @@ import {
     PreparedVideo,
     PreparedTrack,
 } from './container-classes.js';
+
+const DOWNLOAD_HEADERS_TIMEOUT_MS = 90000;
+const DOWNLOAD_SOURCE_ROUNDS = 3;
 
 export const STRICT_QUALITY_UNAVAILABLE_CODE = 'STRICT_QUALITY_UNAVAILABLE';
 export { resolveDownloadTotalBytes };
@@ -1969,7 +1973,9 @@ export class LosslessAPI {
                         const headResponse = await fetch(streamUrl, {
                             method: 'HEAD',
                             cache: 'no-store',
-                            signal: options.signal,
+                            signal: options.signal
+                                ? AbortSignal.any([options.signal, AbortSignal.timeout(10000)])
+                                : AbortSignal.timeout(10000),
                         });
                         if (headResponse.ok) {
                             const cl = headResponse.headers.get('Content-Length');
@@ -1979,40 +1985,71 @@ export class LosslessAPI {
                 }
 
                 const pick = enriched.pick || null;
-                let response;
-                if (pick) {
-                    response = (
-                        await fetchListen(pick.listenId, downloadQuality, {
-                            track: enrichedTrack,
-                            signal: options.signal,
-                        })
-                    ).response;
-                } else {
-                    response = await fetch(getProxyUrl(streamUrl), { cache: 'no-store', signal: options.signal });
-                    if (!response.ok) throw new Error(`Fetch failed: ${response.status}`);
-                }
-
-                const contentLengthHeader = response.headers.get('Content-Length');
-                const totalBytes = resolveDownloadTotalBytes(contentLengthHeader, headContentLength);
-
-                let receivedBytes = 0;
-
-                if (response.body) {
-                    const chunks = [];
-
-                    for await (const chunk of readableStreamIterator(response.body)) {
-                        chunks.push(chunk);
-                        receivedBytes += chunk.byteLength;
-
-                        onProgress?.(new DownloadProgress(receivedBytes, totalBytes || undefined));
+                const defaultMime = isVideo ? 'video/mp4' : 'audio/flac';
+                const read = async (response, info = null) => {
+                    const totalBytes = resolveDownloadTotalBytes(
+                        response.headers.get('Content-Length'),
+                        headContentLength
+                    );
+                    if (!response.body) {
+                        onProgress?.(new DownloadProgress(0, undefined));
+                        const whole = await response.blob();
+                        onProgress?.(new DownloadProgress(whole.size, whole.size));
+                        return whole;
                     }
+                    if (info && options.hedge) {
+                        const won = await readHedged(response, {
+                            signal: options.signal,
+                            totalBytes,
+                            onProgress,
+                            openAlternate: (signal) => fetchAlternate(info, { signal }),
+                        });
+                        if (won.response !== response) console.log('[download] switched to a faster source');
+                        return new Blob(won.chunks, { type: won.response.headers.get('Content-Type') || defaultMime });
+                    }
+                    const chunks = await readBodyWithWatchdog(response.body, {
+                        signal: options.signal,
+                        totalBytes,
+                        onProgress,
+                    });
+                    return new Blob(chunks, { type: response.headers.get('Content-Type') || defaultMime });
+                };
 
-                    const defaultMime = isVideo ? 'video/mp4' : 'audio/flac';
-                    blob = new Blob(chunks, { type: response.headers.get('Content-Type') || defaultMime });
+                if (pick) {
+                    let from = 0;
+                    let failed = null;
+                    let lastError = null;
+                    for (let round = 0; round < DOWNLOAD_SOURCE_ROUNDS && !blob; round++) {
+                        let response;
+                        let info;
+                        try {
+                            ({ response, info } = await fetchListen(pick.listenId, downloadQuality, {
+                                track: enrichedTrack,
+                                signal: options.signal,
+                                from,
+                                failed,
+                                timeoutMs: DOWNLOAD_HEADERS_TIMEOUT_MS,
+                            }));
+                        } catch (err) {
+                            if (options.signal?.aborted) throw err;
+                            throw lastError || err;
+                        }
+                        try {
+                            blob = await read(response, info);
+                        } catch (err) {
+                            if (options.signal?.aborted) throw err;
+                            console.warn(`[download] ${info.source || 'source'} failed mid-stream, trying next`, err);
+                            lastError = err;
+                            const alternateFailed = err?.failedLane === 'alternate';
+                            failed = (alternateFailed ? err.alternateSource : info.source) || null;
+                            if (!alternateFailed) from = info.attempt + 1;
+                        }
+                    }
+                    if (!blob) throw lastError || new Error('Download failed');
                 } else {
-                    onProgress?.(new DownloadProgress(0, undefined));
-                    blob = await response.blob();
-                    onProgress?.(new DownloadProgress(blob.size, blob.size));
+                    const response = await fetch(getProxyUrl(streamUrl), { cache: 'no-store', signal: options.signal });
+                    if (!response.ok) throw new Error(`Fetch failed: ${response.status}`);
+                    blob = await read(response);
                 }
             }
 
@@ -2075,6 +2112,9 @@ export class LosslessAPI {
             }
             if (error.message === RATE_LIMIT_ERROR_MESSAGE) {
                 throw error;
+            }
+            if (error.code === 'DOWNLOAD_STALLED' || error.code === 'DOWNLOAD_TRUNCATED') {
+                throw new Error('Download stalled on every available source. Try again later.');
             }
             throw new Error('Download failed. The stream may require a proxy.');
         }
