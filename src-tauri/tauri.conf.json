@@ -4,10 +4,10 @@
   "version": "2.0.34",
   "identifier": "com.monochrome-music.monochrome",
   "build": {
-    "beforeDevCommand": "bun run dev",
+    "beforeDevCommand": "cd web && bun install && bun run dev --port 1420 --strictPort",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "bun run build",
-    "frontendDist": "../dist"
+    "beforeBuildCommand": "cd web && bun install --frozen-lockfile && bun run build",
+    "frontendDist": "../web/dist"
   },
   "app": {
     "security": {

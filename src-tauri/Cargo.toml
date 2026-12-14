@@ -24,7 +24,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
-byteorder = "1.5.0"
 chrono = "0.4.45"
 symphonia = { version = "0.5.5", features = ["all"] }
 cpal = "0.18.2"

@@ -2785,10 +2785,9 @@ dependencies = [
 
 [[package]]
 name = "monochromedesktop"
-version = "2.0.26"
+version = "2.0.34"
 dependencies = [
  "base64 0.22.1",
- "byteorder",
  "chrono",
  "cpal",
  "crossbeam-channel",
