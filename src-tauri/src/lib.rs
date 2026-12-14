@@ -19,6 +19,33 @@ fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
     app.opener().open_url(target.as_str(), None::<&str>).map_err(|e| e.to_string())
 }
 
+struct TrayLabels {
+    disable: String,
+    enable: String,
+}
+
+struct Tray {
+    toggle: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
+    labels: std::sync::Mutex<TrayLabels>,
+}
+
+impl Tray {
+    fn toggle_text(&self, on: bool) -> String {
+        let labels = self.labels.lock().unwrap();
+        if on { labels.disable.clone() } else { labels.enable.clone() }
+    }
+}
+
+#[tauri::command]
+fn tray_labels(app: tauri::AppHandle, disable: String, enable: String, quit: String) {
+    let Some(tray) = app.try_state::<Tray>() else { return };
+    *tray.labels.lock().unwrap() = TrayLabels { disable, enable };
+    let on = app.state::<discord::Discord>().enabled();
+    let _ = tray.toggle.set_text(tray.toggle_text(on));
+    let _ = tray.quit.set_text(quit);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -31,6 +58,7 @@ pub fn run() {
             discord::discord_update_song,
             discord::discord_clear,
             open_external,
+            tray_labels,
             audio::audio_init,
             audio::audio_load,
             audio::audio_load_bytes,
@@ -136,7 +164,14 @@ pub fn run() {
                 ],
             )?;
 
-            let toggle_rpc_clone = toggle_rpc.clone();
+            app.manage(Tray {
+                toggle: toggle_rpc.clone(),
+                quit: quit.clone(),
+                labels: std::sync::Mutex::new(TrayLabels {
+                    disable: "Disable Discord RPC".into(),
+                    enable: "Enable Discord RPC".into(),
+                }),
+            });
 
             TrayIconBuilder::new()
                 .icon(
@@ -149,7 +184,8 @@ pub fn run() {
                     match event.id().as_ref() {
                         "toggle_rpc" => {
                             let on = app.state::<discord::Discord>().toggle();
-                            let _ = toggle_rpc_clone.set_text(if on { "Disable Discord RPC" } else { "Enable Discord RPC" });
+                            let tray = app.state::<Tray>();
+                            let _ = tray.toggle.set_text(tray.toggle_text(on));
                         }
 
                         "quit" => {

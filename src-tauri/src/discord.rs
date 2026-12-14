@@ -52,6 +52,10 @@ impl Discord {
         }
     }
 
+    pub fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
     pub fn toggle(&self) -> bool {
         let on = !self.enabled.fetch_xor(true, Ordering::Relaxed);
         if !on {

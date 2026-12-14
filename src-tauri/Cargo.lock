@@ -2785,7 +2785,7 @@ dependencies = [
 
 [[package]]
 name = "monochromedesktop"
-version = "2.0.34"
+version = "2.0.38"
 dependencies = [
  "base64 0.22.1",
  "chrono",
