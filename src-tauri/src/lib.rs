@@ -1,13 +1,13 @@
 mod audio;
 mod discord;
 mod offline;
+mod updates;
 
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
     Manager, WebviewUrl, WebviewWindowBuilder,
 };
-use tauri_plugin_updater::UpdaterExt;
 
 #[tauri::command]
 fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
@@ -58,23 +58,18 @@ pub fn run() {
             offline::offline_files,
             offline::offline_index_read,
             offline::offline_index_write,
-            offline::offline_clear
+            offline::offline_clear,
+            updates::update_set_auto,
+            updates::update_check,
+            updates::update_install
         ])
         .setup(|app| {
             let updater_handle = app.handle().clone();
 
             #[cfg(not(debug_assertions))]
             tauri::async_runtime::spawn(async move {
-                if let Ok(updater) = updater_handle.updater() {
-                    if let Ok(Some(update)) = updater.check().await {
-                        if update
-                            .download_and_install(|_, _| {}, || {})
-                            .await
-                            .is_ok()
-                        {
-                            updater_handle.restart();
-                        }
-                    }
+                if updates::auto_enabled(&updater_handle) {
+                    let _ = updates::install(&updater_handle).await;
                 }
             });
 
