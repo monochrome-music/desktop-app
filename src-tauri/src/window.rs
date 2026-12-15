@@ -1,4 +1,12 @@
-use std::{fs, path::PathBuf, sync::Mutex};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -20,7 +28,7 @@ pub struct Bounds {
 }
 
 #[derive(Default)]
-pub struct WindowState(Mutex<Option<Bounds>>);
+pub struct WindowState(Mutex<Option<Bounds>>, AtomicU64);
 
 fn path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     app.path().app_config_dir().ok().map(|dir| dir.join(FILE))
@@ -102,6 +110,8 @@ fn track(app: &AppHandle<Wry>, window: &WebviewWindow<Wry>) {
             return;
         }
         *slot = Some(bounds);
+        drop(slot);
+        schedule(app);
         return;
     }
     let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) else { return };
@@ -109,4 +119,17 @@ fn track(app: &AppHandle<Wry>, window: &WebviewWindow<Wry>) {
         return;
     }
     *slot = Some(Bounds { x: pos.x, y: pos.y, width: size.width, height: size.height, maximized: false });
+    drop(slot);
+    schedule(app);
+}
+
+fn schedule(app: &AppHandle<Wry>) {
+    let generation = app.state::<WindowState>().1.fetch_add(1, Ordering::SeqCst) + 1;
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        if handle.state::<WindowState>().1.load(Ordering::SeqCst) == generation {
+            save(&handle);
+        }
+    });
 }
