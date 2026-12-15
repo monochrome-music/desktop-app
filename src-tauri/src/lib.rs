@@ -2,6 +2,7 @@ mod audio;
 mod discord;
 mod offline;
 mod updates;
+mod window;
 
 use tauri::{
     menu::{Menu, MenuItem},
@@ -53,6 +54,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(discord::Discord::new())
+        .manage(window::WindowState::default())
         .manage(audio::AudioEngine::new())
         .invoke_handler(tauri::generate_handler![
             discord::discord_update_song,
@@ -103,7 +105,7 @@ pub fn run() {
 
             let window_handle = app.handle().clone();
 
-            WebviewWindowBuilder::new(
+            let builder = WebviewWindowBuilder::new(
                 app,
                 "main",
                 WebviewUrl::App("index.html".into()),
@@ -111,7 +113,8 @@ pub fn run() {
             .title("Monochrome Desktop")
             .initialization_script("window.__MONO_NATIVE_AUDIO__ = 1;")
             .resizable(true)
-            .maximized(true)
+            .zoom_hotkeys_enabled(true);
+            let main = window::restore(app.handle(), builder)
             .on_new_window(move |url, features| {
                 let label = format!(
                     "popup-{}",
@@ -136,6 +139,7 @@ pub fn run() {
                 }
             })
             .build()?;
+            window::apply(app.handle(), &main);
 
             audio::setup(app);
             offline::setup(app.handle());
@@ -189,6 +193,7 @@ pub fn run() {
                         }
 
                         "quit" => {
+                            window::save(app);
                             app.exit(0);
                         }
 
@@ -199,6 +204,11 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
+                window::save(app);
+            }
+        });
 }
