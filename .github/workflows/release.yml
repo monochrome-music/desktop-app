@@ -105,7 +105,18 @@ jobs:
             pkg-config \
             gstreamer1.0-plugins-base \
             gstreamer1.0-plugins-good \
-            gstreamer1.0-libav
+            gstreamer1.0-plugins-bad
+
+      - if: runner.os == 'Linux'
+        name: Select GStreamer plugins
+        run: |
+          P=/usr/lib/x86_64-linux-gnu/gstreamer-1.0
+          D="$RUNNER_TEMP/gst-plugins"
+          mkdir -p "$D"
+          dpkg -L gstreamer1.0-plugins-bad | grep -E '\.so$' | xargs -n1 basename | sort > "$RUNNER_TEMP/gst-bad.txt"
+          for f in "$P"/*.so; do grep -qx "$(basename "$f")" "$RUNNER_TEMP/gst-bad.txt" || cp "$f" "$D"/; done
+          cp "$P"/libgstfaad.so "$D"/
+          echo "GSTREAMER_PLUGINS_DIR=$D" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
