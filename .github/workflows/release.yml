@@ -102,7 +102,10 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             libasound2-dev \
-            pkg-config
+            pkg-config \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-libav
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -128,6 +131,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
           VITE_PLAYBACK_KEY: ${{ secrets.VITE_PLAYBACK_KEY }}
+          LINUXDEPLOY_EXCLUDED_LIBRARIES: "libgnutls.so*;libnettle.so*;libhogweed.so*;libp11-kit.so*;libtasn1.so*;libidn2.so*;libunistring.so*;libgmp.so*"
         with:
           tagName: ${{ steps.version.outputs.version }}
           releaseName: ${{ steps.version.outputs.version }}
