@@ -142,7 +142,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
           VITE_PLAYBACK_KEY: ${{ secrets.VITE_PLAYBACK_KEY }}
-          LINUXDEPLOY_EXCLUDED_LIBRARIES: "libgnutls.so*;libnettle.so*;libhogweed.so*;libp11-kit.so*;libtasn1.so*;libidn2.so*;libunistring.so*;libgmp.so*"
+          LINUXDEPLOY_EXCLUDED_LIBRARIES: "libgnutls.so*;libnettle.so*;libhogweed.so*;libp11-kit.so*;libtasn1.so*;libidn2.so*;libunistring.so*;libgmp.so*;libpsl.so*"
         with:
           tagName: ${{ steps.version.outputs.version }}
           releaseName: ${{ steps.version.outputs.version }}
