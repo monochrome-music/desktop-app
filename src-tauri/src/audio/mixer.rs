@@ -1,5 +1,6 @@
 use super::decoder::{DeckQueue, DecCmd};
 use super::dsp::{downmix_to_stereo, Dsp, DspConfig, HrtfBank, SmoothGain};
+use super::pcm::map_channels;
 use crossbeam_channel::Sender;
 use serde_json::{json, Value};
 use signalsmith_stretch::Stretch;
@@ -67,6 +68,10 @@ impl Param {
         }
         self.smooth.next()
     }
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn current(&self) -> f64 {
+        self.smooth.cur
+    }
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -89,6 +94,8 @@ pub struct Deck {
     pub preserves_pitch: bool,
     pub channels: usize,
     pub src_rate: u32,
+    pub bits: Option<u32>,
+    pub lossless: bool,
     pub media_pos: f64,
     pub out_pos: f64,
     pub ended: bool,
@@ -125,6 +132,8 @@ impl Deck {
             preserves_pitch: true,
             channels: 2,
             src_rate: 0,
+            bits: None,
+            lossless: false,
             media_pos: 0.0,
             out_pos: 0.0,
             ended: false,
@@ -202,6 +211,11 @@ pub struct Mixer {
     pub want_rate: Option<u32>,
     pub match_rate: bool,
     pub device_rates: (u32, u32),
+    pub exact: bool,
+    exact_tail: Vec<f32>,
+    exact_tail_ch: usize,
+    exact_ramp: (usize, usize),
+    exact_fed: bool,
     mix_l: Vec<f32>,
 }
 
@@ -231,6 +245,11 @@ impl Mixer {
             want_rate: None,
             match_rate: true,
             device_rates: (0, 0),
+            exact: false,
+            exact_tail: Vec::new(),
+            exact_tail_ch: 2,
+            exact_ramp: (0, 0),
+            exact_fed: false,
             mix_l: Vec::new(),
         }
     }
@@ -273,6 +292,10 @@ impl Mixer {
     }
 
     pub fn attach(&mut self, deck: usize, gen: u64, q: Arc<DeckQueue>, cmd: Sender<DecCmd>, start: f64) {
+        self.capture_tail(deck);
+        if deck == self.main {
+            self.exact_fed = false;
+        }
         let sr = self.sr;
         let d = &mut self.decks[deck];
         if let Some(old) = d.q.take() {
@@ -294,6 +317,8 @@ impl Mixer {
         d.media_pos = start;
         d.out_pos = start;
         d.src_rate = 0;
+        d.bits = None;
+        d.lossless = false;
         d.channels = 2;
         d.reset_transport();
         if deck != self.main {
@@ -317,6 +342,10 @@ impl Mixer {
     }
 
     pub fn seek(&mut self, deck: usize, t: f64) {
+        self.capture_tail(deck);
+        if deck == self.main {
+            self.exact_fed = false;
+        }
         let d = &mut self.decks[deck];
         let (Some(q), Some(cmd)) = (d.q.clone(), d.cmd.clone()) else { return };
         let mut st = q.st.lock();
@@ -386,14 +415,55 @@ impl Mixer {
         self.decks.iter().enumerate().any(|(i, d)| i != deck && d.playing && !d.ended)
     }
 
-    pub fn on_meta(&mut self, deck: usize, gen: u64, src_rate: u32, channels: usize) {
+    pub fn pause(&mut self, deck: usize) {
+        self.capture_tail(deck);
+        self.decks[deck].playing = false;
+    }
+
+    pub fn capture_tail(&mut self, deck: usize) {
+        if !self.exact || deck != self.main {
+            return;
+        }
+        let n = ((self.sr * 0.004) as usize).max(1);
+        let d = &self.decks[deck];
+        if !d.playing || d.ended || d.waiting {
+            return;
+        }
+        let Some(q) = d.q.as_ref() else { return };
+        let st = q.st.lock();
+        let ch = st.channels.max(1);
+        let avail = (st.buf.len() / ch).min(n);
+        self.exact_tail.clear();
+        for f in 0..avail {
+            let g = 1.0 - (f + 1) as f32 / (avail + 1) as f32;
+            self.exact_tail.extend((0..ch).map(|c| st.buf[f * ch + c] * g));
+        }
+        self.exact_tail_ch = ch;
+        self.exact_ramp = (n, n);
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn exact_gain(&self) -> f64 {
+        let d = &self.decks[self.main];
+        self.master.current() * d.volume.current() * d.mute_gain.current()
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn exact_source(&self) -> Option<(u32, usize, Option<u32>, bool, u64)> {
+        let d = &self.decks[self.main];
+        (d.q.is_some() && d.src_rate > 0).then_some((d.src_rate, d.channels.max(1), d.bits, d.lossless, d.gen))
+    }
+
+    pub fn on_meta(&mut self, deck: usize, gen: u64, src_rate: u32, channels: usize, bits: Option<u32>, codec: &str) {
         let d = &mut self.decks[deck];
         if d.gen != gen {
             return;
         }
         d.src_rate = src_rate;
         d.channels = channels;
-        if self.match_rate && !self.any_playing_except(deck) && src_rate as f64 != self.sr {
+        d.bits = bits;
+        d.lossless = super::pcm::is_lossless(codec);
+        if !self.exact && self.match_rate && !self.any_playing_except(deck) && src_rate as f64 != self.sr {
             let (lo, hi) = self.device_rates;
             if lo == 0 || (src_rate >= lo && src_rate <= hi) {
                 self.want_rate = Some(src_rate);
@@ -668,6 +738,106 @@ impl Mixer {
         if tap_on {
             let cap = self.tap_cap.max(8192);
             self.tap.extend_from_slice(&self.mix_l[..frames * 2]);
+            if self.tap.len() > cap {
+                let drop = self.tap.len() - cap;
+                self.tap.drain(..drop);
+            }
+        }
+        self.clock += frames as u64;
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn render_exact(&mut self, out: &mut [f32], frames: usize, out_ch: usize) {
+        let sr = self.sr;
+        let out_ch = out_ch.max(1);
+        out[..frames * out_ch].iter_mut().for_each(|v| *v = 0.0);
+        let mut f = 0;
+        if !self.exact_tail.is_empty() {
+            let ch = self.exact_tail_ch.max(1);
+            let n = (self.exact_tail.len() / ch).min(frames);
+            for i in 0..n {
+                map_channels(&self.exact_tail[i * ch..i * ch + ch], &mut out[i * out_ch..(i + 1) * out_ch]);
+            }
+            self.exact_tail.drain(..n * ch);
+            f = n;
+        }
+        let main = self.main;
+        let d = &mut self.decks[main];
+        if d.playing && !d.ended && f < frames {
+            if let Some(q) = d.q.clone() {
+                let want = frames - f;
+                let mut st = q.st.lock();
+                if st.epoch != d.epoch_seen {
+                    d.epoch_seen = st.epoch;
+                    d.reset_transport();
+                }
+                let ch = st.channels.max(1);
+                d.channels = ch;
+                let got = (st.buf.len() / ch).min(want);
+                d.tmp_out.clear();
+                d.tmp_out.extend(st.buf.drain(..got * ch));
+                st.head_time += got as f64 / sr;
+                let head = st.head_time;
+                let at_end = st.eof && st.buf.is_empty();
+                drop(st);
+                if got == 0 {
+                    if at_end {
+                        d.ended = true;
+                        d.playing = false;
+                        emit(&self.events, "ended", main, d.gen, json!({}));
+                    } else if !d.waiting {
+                        d.waiting = true;
+                        emit(&self.events, "waiting", main, d.gen, json!({}));
+                    }
+                } else {
+                    if d.waiting {
+                        d.waiting = false;
+                        emit(&self.events, "playing", main, d.gen, json!({}));
+                        if self.exact_fed {
+                            let n = ((sr * 0.004) as usize).max(1);
+                            self.exact_ramp = (n, n);
+                        }
+                    }
+                    if d.seek_pending {
+                        d.seek_pending = false;
+                        emit(&self.events, "seeked", main, d.gen, json!({}));
+                    }
+                    self.exact_fed = true;
+                    for i in 0..got {
+                        let o = &mut out[(f + i) * out_ch..(f + i + 1) * out_ch];
+                        map_channels(&d.tmp_out[i * ch..(i + 1) * ch], o);
+                        let (left, len) = self.exact_ramp;
+                        if left > 0 {
+                            let g = (len - left + 1) as f32 / (len + 1) as f32;
+                            o.iter_mut().for_each(|v| *v *= g);
+                            self.exact_ramp.0 -= 1;
+                        }
+                    }
+                    if at_end && got < want {
+                        d.ended = true;
+                        d.playing = false;
+                        emit(&self.events, "ended", main, d.gen, json!({}));
+                    }
+                }
+                d.media_pos = head;
+                d.out_pos = head;
+            }
+        }
+        let d = &mut self.decks[main];
+        for i in 0..frames {
+            let c = self.clock + i as u64;
+            self.master.at(c);
+            d.volume.at(c);
+            d.mute_gain.at(c);
+        }
+        if self.tap_enabled {
+            for i in 0..frames {
+                let o = &out[i * out_ch..(i + 1) * out_ch];
+                let r = if out_ch > 1 { o[1] } else { o[0] };
+                self.tap.push(o[0]);
+                self.tap.push(r);
+            }
+            let cap = self.tap_cap.max(8192);
             if self.tap.len() > cap {
                 let drop = self.tap.len() - cap;
                 self.tap.drain(..drop);

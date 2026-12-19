@@ -76,6 +76,7 @@ pub fn run() {
             audio::audio_dsp,
             audio::audio_options,
             audio::audio_reopen,
+            audio::audio_exclusive,
             audio::audio_tap,
             audio::audio_tap_read,
             audio::audio_peaks,

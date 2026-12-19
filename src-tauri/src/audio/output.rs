@@ -10,6 +10,41 @@ use std::time::{Duration, Instant};
 
 pub enum OutCmd {
     Reopen,
+    Exclusive(bool),
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Fallback {
+    reason: &'static str,
+    detail: String,
+    at: Instant,
+    sig: Option<(u32, usize, u64)>,
+    tries: u32,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Fallback {
+    fn new(reason: &'static str, detail: String, mixer: &Mutex<Mixer>, prev: Option<&Fallback>) -> Self {
+        let tries = prev.filter(|p| p.reason == reason).map(|p| p.tries + 1).unwrap_or(0);
+        let sig = mixer.lock().exact_source().map(|s| (s.0, s.1, s.4));
+        Self { reason, detail, at: Instant::now(), sig, tries }
+    }
+
+    fn should_retry(&self, m: &Mixer) -> bool {
+        let sig = m.exact_source().map(|s| (s.0, s.1, s.4));
+        let el = self.at.elapsed();
+        let idle = !m.decks.iter().any(|d| d.playing && !d.ended);
+        let format_changed = sig.map(|s| (s.0, s.1)) != self.sig.map(|s| (s.0, s.1));
+        let new_track = sig.map(|s| s.2) != self.sig.map(|s| s.2);
+        match self.reason {
+            "format" => format_changed,
+            _ => {
+                (idle && el >= Duration::from_secs((3u64 << self.tries.min(4)).min(30)))
+                    || (new_track && el >= Duration::from_secs(30))
+                    || (format_changed && idle)
+            }
+        }
+    }
 }
 
 pub fn spawn(mixer: Arc<Mutex<Mixer>>, events: Sender<Value>) -> Sender<OutCmd> {
@@ -183,14 +218,60 @@ fn run(mixer: Arc<Mutex<Mixer>>, events: Sender<Value>, rx: Receiver<OutCmd>) {
     let mut cur: Option<(cpal::Stream, String, u32)> = None;
     let mut last_check = Instant::now();
     let mut fail_backoff = Duration::from_millis(500);
+    let mut exclusive = false;
+    let mut fallback: Option<Fallback> = None;
+    let mut reopens: Vec<Instant> = Vec::new();
     loop {
+        #[cfg(windows)]
+        if exclusive && fallback.as_ref().map(|f| f.should_retry(&mixer.lock())).unwrap_or(true) {
+            drop(cur.take());
+            let exit = match super::exclusive::run(&mixer, &events, &rx) {
+                super::exclusive::Exit::Reopen => {
+                    reopens.retain(|t| t.elapsed() < Duration::from_secs(30));
+                    reopens.push(Instant::now());
+                    if reopens.len() >= 4 {
+                        reopens.clear();
+                        super::exclusive::Exit::Failed("stalled", "device kept stalling".into())
+                    } else {
+                        super::exclusive::Exit::Reopen
+                    }
+                }
+                other => other,
+            };
+            match exit {
+                super::exclusive::Exit::Closed => return,
+                super::exclusive::Exit::Disabled => {
+                    exclusive = false;
+                    fallback = None;
+                }
+                super::exclusive::Exit::Reopen => {
+                    fallback = None;
+                    continue;
+                }
+                super::exclusive::Exit::Failed(reason, detail) => {
+                    eprintln!("exclusive output unavailable ({reason}): {detail}");
+                    fallback = Some(Fallback::new(reason, detail, &mixer, fallback.as_ref()));
+                }
+            }
+            want = {
+                let m = mixer.lock();
+                m.exact_source().filter(|_| m.match_rate).map(|s| s.0)
+            };
+        }
         if cur.is_none() || broken.swap(false, Ordering::Relaxed) {
             drop(cur.take());
             cur = open(&host, want, &mixer, &broken);
             match &cur {
                 Some((_, _, sr)) => {
                     fail_backoff = Duration::from_millis(500);
-                    let _ = events.send(json!({ "type": "device", "sampleRate": sr }));
+                    let _ = events.send(json!({
+                        "type": "device",
+                        "sampleRate": sr,
+                        "mode": "shared",
+                        "exclusive": exclusive,
+                        "reason": fallback.as_ref().map(|f| f.reason),
+                        "detail": fallback.as_ref().map(|f| f.detail.clone()),
+                    }));
                 }
                 None => {
                     let _ = events.send(json!({ "type": "device", "error": "no output device" }));
@@ -211,6 +292,15 @@ fn run(mixer: Arc<Mutex<Mixer>>, events: Sender<Value>, rx: Receiver<OutCmd>) {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(OutCmd::Reopen) => {
                 cur = None;
+                fallback = None;
+            }
+            Ok(OutCmd::Exclusive(v)) => {
+                let v = v && cfg!(windows);
+                if v || exclusive {
+                    cur = None;
+                }
+                exclusive = v;
+                fallback = None;
             }
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}

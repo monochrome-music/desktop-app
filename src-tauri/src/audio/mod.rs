@@ -1,9 +1,14 @@
 pub mod decoder;
 pub mod dsp;
+#[cfg(windows)]
+mod exclusive;
 pub mod media;
 pub mod mixer;
 pub mod output;
+pub mod pcm;
 pub mod source;
+#[cfg(test)]
+mod tests;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use decoder::{DeckQueue, Src};
@@ -93,7 +98,8 @@ fn event_loop(rx: Receiver<Value>, mixer: Arc<Mutex<Mixer>>, channel: Arc<Mutex<
                     let gen = ev["gen"].as_u64().unwrap_or(0);
                     let sr = ev["sampleRate"].as_u64().unwrap_or(0) as u32;
                     let ch = ev["channels"].as_u64().unwrap_or(2) as usize;
-                    mixer.lock().on_meta(deck, gen, sr, ch);
+                    let bits = ev["bits"].as_u64().map(|b| b as u32);
+                    mixer.lock().on_meta(deck, gen, sr, ch, bits, ev["codec"].as_str().unwrap_or(""));
                 }
                 if let Some(c) = channel.lock().as_ref() {
                     let _ = c.send(ev);
@@ -171,7 +177,7 @@ fn op_play(m: &mut Mixer, deck: usize) -> Result<(), String> {
     d.playing = true;
     d.ended = false;
     let src_rate = d.src_rate;
-    if src_rate > 0 && m.match_rate && !m.any_playing_except(deck) && src_rate as f64 != m.sr {
+    if src_rate > 0 && !m.exact && m.match_rate && !m.any_playing_except(deck) && src_rate as f64 != m.sr {
         let (lo, hi) = m.device_rates;
         if lo == 0 || (src_rate >= lo && src_rate <= hi) {
             m.want_rate = Some(src_rate);
@@ -182,7 +188,7 @@ fn op_play(m: &mut Mixer, deck: usize) -> Result<(), String> {
 
 fn op_pause(m: &mut Mixer, deck: usize) -> Result<(), String> {
     AudioEngine::check_deck(deck)?;
-    m.decks[deck].playing = false;
+    m.pause(deck);
     Ok(())
 }
 
@@ -214,6 +220,7 @@ fn op_main(m: &mut Mixer, deck: usize) -> Result<(), String> {
     AudioEngine::check_deck(deck)?;
     if m.main != deck {
         let old = m.main;
+        m.capture_tail(old);
         m.main = deck;
         m.decks[old].xf.jump(0.0);
     }
@@ -341,6 +348,15 @@ pub fn audio_reopen(state: State<AudioEngine>) {
     if let Some(o) = state.out.lock().as_ref() {
         let _ = o.send(OutCmd::Reopen);
     }
+}
+
+#[tauri::command]
+pub fn audio_exclusive(enabled: bool, state: State<AudioEngine>) -> bool {
+    state.start();
+    if let Some(o) = state.out.lock().as_ref() {
+        let _ = o.send(OutCmd::Exclusive(enabled));
+    }
+    cfg!(windows)
 }
 
 #[tauri::command]
