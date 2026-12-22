@@ -94,6 +94,7 @@ pub fn run() {
             open_external,
             tray_labels,
             window::window_fullscreen,
+            window::window_mini,
             audio::audio_init,
             audio::audio_load,
             audio::audio_load_bytes,
