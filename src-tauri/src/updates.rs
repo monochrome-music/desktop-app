@@ -1,7 +1,13 @@
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_updater::UpdaterExt;
+
+static BUSY: AtomicBool = AtomicBool::new(false);
 
 fn flag_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     app.path().app_config_dir().ok().map(|dir| dir.join("auto-update-disabled"))
@@ -16,11 +22,21 @@ pub async fn install<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
     let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
         return Ok(false);
     };
-    update
-        .download_and_install(|_, _| {}, || {})
-        .await
-        .map_err(|e| e.to_string())?;
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(|| {
+        while BUSY.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    update.install(bytes).map_err(|e| e.to_string())?;
     app.restart();
+}
+
+#[tauri::command]
+pub fn update_set_busy(busy: bool) {
+    BUSY.store(busy, Ordering::Relaxed);
 }
 
 #[tauri::command]

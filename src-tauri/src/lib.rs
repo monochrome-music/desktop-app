@@ -47,6 +47,36 @@ fn tray_labels(app: tauri::AppHandle, disable: String, enable: String, quit: Str
     let _ = tray.quit.set_text(quit);
 }
 
+fn discord_flag(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    app.path().app_config_dir().ok().map(|dir| dir.join("discord-disabled"))
+}
+
+fn apply_discord(app: &tauri::AppHandle, on: bool) {
+    app.state::<discord::Discord>().set_enabled(on);
+    if let Some(tray) = app.try_state::<Tray>() {
+        let _ = tray.toggle.set_text(tray.toggle_text(on));
+    }
+    let Some(path) = discord_flag(app) else { return };
+    let saved = if on {
+        if path.exists() { std::fs::remove_file(&path) } else { Ok(()) }
+    } else {
+        path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&path, b""))
+    };
+    if let Err(error) = saved {
+        eprintln!("could not save discord setting: {error}");
+    }
+}
+
+#[tauri::command]
+fn discord_enabled(state: tauri::State<discord::Discord>) -> bool {
+    state.enabled()
+}
+
+#[tauri::command]
+fn discord_set_enabled(app: tauri::AppHandle, enabled: bool) {
+    apply_discord(&app, enabled);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -59,6 +89,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             discord::discord_update_song,
             discord::discord_clear,
+            discord_enabled,
+            discord_set_enabled,
             open_external,
             tray_labels,
             audio::audio_init,
@@ -91,6 +123,7 @@ pub fn run() {
             offline::offline_index_write,
             offline::offline_clear,
             updates::update_set_auto,
+            updates::update_set_busy,
             updates::update_check,
             updates::update_install
         ])
@@ -125,7 +158,7 @@ pub fn run() {
                         .as_nanos()
                 );
 
-                let window = WebviewWindowBuilder::new(
+                match WebviewWindowBuilder::new(
                     &window_handle,
                     label,
                     WebviewUrl::External(url),
@@ -133,22 +166,34 @@ pub fn run() {
                 .title("Monochrome Account Linker")
                 .window_features(features)
                 .build()
-                .unwrap();
-
-                tauri::webview::NewWindowResponse::Create {
-                    window,
+                {
+                    Ok(window) => tauri::webview::NewWindowResponse::Create { window },
+                    Err(error) => {
+                        eprintln!("could not open popup: {error}");
+                        tauri::webview::NewWindowResponse::Deny
+                    }
                 }
-            })
-            .build()?;
+            });
+            #[cfg(not(target_os = "windows"))]
+            let main = main.on_download(|_, event| {
+                if let tauri::webview::DownloadEvent::Finished { url, success: false, .. } = event {
+                    eprintln!("download failed: {url}");
+                }
+                true
+            });
+            let main = main.build()?;
             window::apply(app.handle(), &main);
 
             audio::setup(app);
             offline::setup(app.handle());
 
+            let rpc_on = !discord_flag(app.handle()).is_some_and(|path| path.exists());
+            app.state::<discord::Discord>().set_enabled(rpc_on);
+
             let toggle_rpc = MenuItem::with_id(
                 app,
                 "toggle_rpc",
-                "Disable Discord RPC",
+                if rpc_on { "Disable Discord RPC" } else { "Enable Discord RPC" },
                 true,
                 None::<&str>,
             )?;
@@ -188,9 +233,7 @@ pub fn run() {
                 .on_menu_event(move |app, event| {
                     match event.id().as_ref() {
                         "toggle_rpc" => {
-                            let on = app.state::<discord::Discord>().toggle();
-                            let tray = app.state::<Tray>();
-                            let _ = tray.toggle.set_text(tray.toggle_text(on));
+                            apply_discord(app, !app.state::<discord::Discord>().enabled());
                         }
 
                         "quit" => {

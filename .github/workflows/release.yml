@@ -67,8 +67,10 @@ jobs:
           - windows-latest
           - macos-latest
           - ubuntu-22.04
+          - ubuntu-22.04-arm
 
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'ubuntu-22.04-arm' }}
 
     steps:
       - name: Checkout updated main repository
@@ -107,10 +109,14 @@ jobs:
             gstreamer1.0-plugins-good \
             gstreamer1.0-plugins-bad
 
+      - if: matrix.os == 'ubuntu-22.04-arm'
+        name: Install arm64 build tools
+        run: sudo apt install -y libclang-dev patchelf
+
       - if: runner.os == 'Linux'
         name: Select GStreamer plugins
         run: |
-          P=/usr/lib/x86_64-linux-gnu/gstreamer-1.0
+          P="/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/gstreamer-1.0"
           D="$RUNNER_TEMP/gst-plugins"
           mkdir -p "$D"
           dpkg -L gstreamer1.0-plugins-bad | grep -E '\.so$' | xargs -n1 basename | sort > "$RUNNER_TEMP/gst-bad.txt"
@@ -147,7 +153,7 @@ jobs:
           tagName: ${{ steps.version.outputs.version }}
           releaseName: ${{ steps.version.outputs.version }}
           generateReleaseNotes: true
-          uploadUpdaterJson: true
+          uploadUpdaterJson: ${{ matrix.os != 'ubuntu-22.04-arm' }}
           releaseDraft: false
           prerelease: false
           updaterJsonUrl: "https://github.com/monochrome-music/desktop-app/releases/latest/download/latest.json"
