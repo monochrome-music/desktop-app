@@ -1,5 +1,6 @@
 mod audio;
 mod discord;
+mod log;
 mod offline;
 mod updates;
 mod window;
@@ -27,6 +28,7 @@ struct TrayLabels {
 
 struct Tray {
     toggle: MenuItem<tauri::Wry>,
+    log: MenuItem<tauri::Wry>,
     quit: MenuItem<tauri::Wry>,
     labels: std::sync::Mutex<TrayLabels>,
 }
@@ -39,12 +41,15 @@ impl Tray {
 }
 
 #[tauri::command]
-fn tray_labels(app: tauri::AppHandle, disable: String, enable: String, quit: String) {
+fn tray_labels(app: tauri::AppHandle, disable: String, enable: String, quit: String, log: Option<String>) {
     let Some(tray) = app.try_state::<Tray>() else { return };
     *tray.labels.lock().unwrap() = TrayLabels { disable, enable };
     let on = app.state::<discord::Discord>().enabled();
     let _ = tray.toggle.set_text(tray.toggle_text(on));
     let _ = tray.quit.set_text(quit);
+    if let Some(log) = log {
+        let _ = tray.log.set_text(log);
+    }
 }
 
 fn discord_flag(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
@@ -63,7 +68,7 @@ fn apply_discord(app: &tauri::AppHandle, on: bool) {
         path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&path, b""))
     };
     if let Err(error) = saved {
-        eprintln!("could not save discord setting: {error}");
+        crate::log!("could not save discord setting: {error}");
     }
 }
 
@@ -92,6 +97,7 @@ pub fn run() {
             discord_enabled,
             discord_set_enabled,
             open_external,
+            log::log_write,
             tray_labels,
             window::window_fullscreen,
             window::window_mini,
@@ -130,6 +136,7 @@ pub fn run() {
             updates::update_install
         ])
         .setup(|app| {
+            log::setup(app.handle());
             let updater_handle = app.handle().clone();
 
             #[cfg(not(debug_assertions))]
@@ -171,7 +178,7 @@ pub fn run() {
                 {
                     Ok(window) => tauri::webview::NewWindowResponse::Create { window },
                     Err(error) => {
-                        eprintln!("could not open popup: {error}");
+                        crate::log!("could not open popup: {error}");
                         tauri::webview::NewWindowResponse::Deny
                     }
                 }
@@ -179,7 +186,7 @@ pub fn run() {
             #[cfg(not(target_os = "windows"))]
             let main = main.on_download(|_, event| {
                 if let tauri::webview::DownloadEvent::Finished { url, success: false, .. } = event {
-                    eprintln!("download failed: {url}");
+                    crate::log!("download failed: {url}");
                 }
                 true
             });
@@ -200,6 +207,8 @@ pub fn run() {
                 None::<&str>,
             )?;
 
+            let show_log = MenuItem::with_id(app, "show_log", "Show log file", true, None::<&str>)?;
+
             let quit = MenuItem::with_id(
                 app,
                 "quit",
@@ -212,12 +221,14 @@ pub fn run() {
                 app,
                 &[
                     &toggle_rpc,
+                    &show_log,
                     &quit,
                 ],
             )?;
 
             app.manage(Tray {
                 toggle: toggle_rpc.clone(),
+                log: show_log.clone(),
                 quit: quit.clone(),
                 labels: std::sync::Mutex::new(TrayLabels {
                     disable: "Disable Discord RPC".into(),
@@ -237,6 +248,8 @@ pub fn run() {
                         "toggle_rpc" => {
                             apply_discord(app, !app.state::<discord::Discord>().enabled());
                         }
+
+                        "show_log" => log::reveal(app),
 
                         "quit" => {
                             window::save(app);

@@ -172,7 +172,7 @@ fn run(rx: Receiver<Msg>, open: impl Fn() -> Option<Conn>) {
         let mut result = link.set_activity(&mut nonce, full.as_ref());
         sent.push_back(Instant::now());
         if let (Ok(Some(error)), Some(song)) = (&result, state.visible()) {
-            eprintln!("discord rejected activity: {error}");
+            crate::log!("discord rejected activity: {error}");
             result = link.set_activity(&mut nonce, Some(&activity(song, false)));
             sent.push_back(Instant::now());
         }
@@ -182,7 +182,7 @@ fn run(rx: Receiver<Msg>, open: impl Fn() -> Option<Conn>) {
                 state.dirty = false;
             }
             Err(error) => {
-                eprintln!("discord connection lost: {error}");
+                crate::log!("discord connection lost: {error}");
                 conn = None;
                 state.lost();
                 retry = Instant::now() + Duration::from_secs(1);

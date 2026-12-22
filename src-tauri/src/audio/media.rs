@@ -24,7 +24,7 @@ mod imp {
         let mut controls = match MediaControls::new(config) {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("media controls unavailable: {e:?}");
+                crate::log!("media controls unavailable: {e:?}");
                 return;
             }
         };
@@ -55,7 +55,7 @@ mod imp {
             let _ = events.send(v);
         });
         if let Err(e) = attached {
-            eprintln!("media controls attach failed: {e:?}");
+            crate::log!("media controls attach failed: {e:?}");
             return;
         }
         CONTROLS.with(|c| *c.borrow_mut() = Some(controls));

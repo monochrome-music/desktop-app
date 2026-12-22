@@ -205,7 +205,7 @@ fn open(
                     return Some((s, key, sr));
                 }
             }
-            Err(e) => eprintln!("audio output build failed: {e}"),
+            Err(e) => crate::log!("audio output build failed: {e}"),
         }
     }
     None
@@ -249,7 +249,7 @@ fn run(mixer: Arc<Mutex<Mixer>>, events: Sender<Value>, rx: Receiver<OutCmd>) {
                     continue;
                 }
                 super::exclusive::Exit::Failed(reason, detail) => {
-                    eprintln!("exclusive output unavailable ({reason}): {detail}");
+                    crate::log!("exclusive output unavailable ({reason}): {detail}");
                     fallback = Some(Fallback::new(reason, detail, &mixer, fallback.as_ref()));
                 }
             }
