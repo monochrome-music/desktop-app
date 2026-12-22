@@ -57,6 +57,14 @@ jobs:
             echo "No changes to commit."
           fi
 
+      - name: Create release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="v$(jq -r '.version' src-tauri/tauri.conf.json)"
+          gh release view "$V" >/dev/null 2>&1 || gh release create "$V" --title "$V" --generate-notes --latest=false --target "$(git rev-parse HEAD)"
+
   build:
     name: Build ${{ matrix.os }}
     needs: sync
@@ -163,3 +171,17 @@ jobs:
           includeDmg: true
           includeMsi: true
           includeExe: true
+
+  publish:
+    name: Mark as latest
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "v$(jq -r '.version' src-tauri/tauri.conf.json)" --latest
