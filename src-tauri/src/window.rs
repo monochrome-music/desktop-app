@@ -96,6 +96,15 @@ pub fn apply(app: &AppHandle<Wry>, window: &WebviewWindow<Wry>) {
     });
 }
 
+#[tauri::command]
+pub fn window_fullscreen(window: WebviewWindow<Wry>, on: Option<bool>) -> Result<bool, String> {
+    if let Some(on) = on {
+        window.set_fullscreen(on).map_err(|e| e.to_string())?;
+        return Ok(on);
+    }
+    window.is_fullscreen().map_err(|e| e.to_string())
+}
+
 fn track(app: &AppHandle<Wry>, window: &WebviewWindow<Wry>) {
     if window.is_minimized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
         return;

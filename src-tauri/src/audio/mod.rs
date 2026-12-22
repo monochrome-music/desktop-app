@@ -1,3 +1,4 @@
+mod artwork;
 pub mod decoder;
 pub mod dsp;
 #[cfg(windows)]
@@ -419,8 +420,14 @@ pub fn media_metadata(
     artist: String,
     album: String,
     artwork: Option<String>,
+    artwork_data: Option<String>,
     duration: Option<f64>,
 ) {
+    let custom = artwork_data.and_then(|data| {
+        let dir = app.path().app_cache_dir().ok()?.join("artwork");
+        artwork::store(&dir, &data)
+    });
+    let artwork = custom.or(artwork);
     let _ = app.run_on_main_thread(move || media::set_metadata(title, artist, album, artwork, duration));
 }
 

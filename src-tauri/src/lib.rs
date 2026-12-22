@@ -93,6 +93,7 @@ pub fn run() {
             discord_set_enabled,
             open_external,
             tray_labels,
+            window::window_fullscreen,
             audio::audio_init,
             audio::audio_load,
             audio::audio_load_bytes,
