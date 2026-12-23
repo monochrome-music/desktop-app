@@ -33,6 +33,28 @@ type Pipe = std::fs::File;
 type Pipe = std::os::unix::net::UnixStream;
 
 #[derive(Clone, serde::Deserialize)]
+struct Button {
+    label: String,
+    url: String,
+}
+
+#[derive(Clone, serde::Deserialize)]
+struct Card {
+    name: Option<String>,
+    status: u8,
+    details: Option<String>,
+    details_url: Option<String>,
+    state: Option<String>,
+    state_url: Option<String>,
+    large_text: Option<String>,
+    large_url: Option<String>,
+    badge: bool,
+    badge_url: Option<String>,
+    progress: bool,
+    buttons: Vec<Button>,
+}
+
+#[derive(Clone, serde::Deserialize)]
 pub struct Song {
     title: String,
     artist: String,
@@ -42,6 +64,7 @@ pub struct Song {
     position: f64,
     duration: f64,
     playing: bool,
+    card: Option<Card>,
     #[serde(skip, default = "now_ms")]
     at: i64,
 }
@@ -199,6 +222,51 @@ fn clip(s: &str, min: usize) -> String {
     out
 }
 
+fn linkable(url: &str) -> bool {
+    url.starts_with("https://") && url.len() <= MAX_URL
+}
+
+fn customise(a: &mut Value, card: &Card) {
+    let text = |t: &Option<String>| t.as_deref().filter(|t| !t.trim().is_empty()).map(|t| clip(t, 2));
+    let link = |u: &Option<String>| u.clone().filter(|u| linkable(u));
+    let fields = [
+        ("", "name", text(&card.name)),
+        ("", "details", text(&card.details)),
+        ("", "details_url", link(&card.details_url)),
+        ("", "state", text(&card.state)),
+        ("", "state_url", link(&card.state_url)),
+        ("/assets", "large_text", text(&card.large_text)),
+        ("/assets", "large_url", link(&card.large_url)),
+        ("/assets", "small_image", card.badge.then(|| "monochrome".into())),
+        ("/assets", "small_text", card.badge.then(|| "Monochrome".into())),
+        ("/assets", "small_url", link(&card.badge_url).filter(|_| card.badge)),
+    ];
+    for (parent, key, value) in fields {
+        let Some(object) = a.pointer_mut(parent).and_then(Value::as_object_mut) else { continue };
+        match value {
+            Some(v) => object.insert(key.into(), v.into()),
+            None => object.remove(key),
+        };
+    }
+    let Some(object) = a.as_object_mut() else { return };
+    object.insert("status_display_type".into(), card.status.min(2).into());
+    if !card.progress {
+        object.remove("timestamps");
+    }
+    let buttons: Vec<Value> = card
+        .buttons
+        .iter()
+        .filter(|b| linkable(&b.url))
+        .take(2)
+        .map(|b| json!({ "label": b.label.chars().take(32).collect::<String>(), "url": b.url }))
+        .collect();
+    if buttons.is_empty() {
+        object.remove("buttons");
+    } else {
+        object.insert("buttons".into(), buttons.into());
+    }
+}
+
 fn activity(s: &Song, rich: bool) -> Value {
     let start = s.at - (s.position.max(0.0) * 1000.0) as i64;
     let image = if rich && s.artwork.starts_with("https://") && s.artwork.len() <= MAX_IMAGE {
@@ -206,11 +274,7 @@ fn activity(s: &Song, rich: bool) -> Value {
     } else {
         "monochrome"
     };
-    let url = s
-        .url
-        .as_deref()
-        .filter(|u| rich && u.starts_with("https://") && u.len() <= MAX_URL)
-        .unwrap_or(SITE);
+    let url = s.url.as_deref().filter(|u| rich && linkable(u)).unwrap_or(SITE);
     let mut a = json!({
         "type": 2,
         "details": clip(&s.title, 2),
@@ -225,6 +289,9 @@ fn activity(s: &Song, rich: bool) -> Value {
     });
     if s.duration > 0.0 {
         a["timestamps"] = json!({ "start": start, "end": start + (s.duration * 1000.0) as i64 });
+    }
+    if let Some(card) = s.card.as_ref().filter(|_| rich) {
+        customise(&mut a, card);
     }
     a
 }
@@ -412,6 +479,7 @@ mod tests {
             position: 10.0,
             duration: 100.0,
             playing: true,
+            card: None,
             at: now_ms(),
         }
     }
@@ -479,6 +547,48 @@ mod tests {
         write(&mut s2, OP_FRAME, json!({ "nonce": again["nonce"] }));
         tx.send(Msg::Enabled(false)).unwrap();
         assert!(read(&mut s2).unwrap().1["args"]["activity"].is_null());
+    }
+
+    fn card(value: Value) -> Card {
+        let mut base = json!({
+            "name": null, "status": 0, "details": "T", "details_url": null, "state": "A", "state_url": null,
+            "large_text": "L", "large_url": null, "badge": true, "badge_url": null, "progress": true,
+            "buttons": [{ "label": "Listen on Monochrome", "url": "https://monochrome.st/track/1" }],
+        });
+        base.as_object_mut().unwrap().extend(value.as_object().unwrap().clone());
+        serde_json::from_value(base).unwrap()
+    }
+
+    #[test]
+    fn applies_the_chosen_card() {
+        let mut s = song("One", "https://e.com/a.jpg");
+        s.card = Some(card(json!({
+            "name": "Mine", "status": 2, "details": "24-bit", "details_url": "https://e.com/t", "state": null,
+            "large_text": null, "badge": false, "badge_url": "https://e.com", "progress": false, "buttons": [],
+        })));
+        assert_eq!(
+            activity(&s, true),
+            json!({
+                "type": 2,
+                "name": "Mine",
+                "status_display_type": 2,
+                "details": "24-bit",
+                "details_url": "https://e.com/t",
+                "assets": { "large_image": "https://e.com/a.jpg" },
+            })
+        );
+        assert_eq!(activity(&s, false)["details"], "One");
+    }
+
+    #[test]
+    fn default_card_keeps_the_usual_look() {
+        let mut s = song("T", "");
+        s.artist = "A".into();
+        s.album = Some("L".into());
+        let mut plain = activity(&s, true);
+        plain["status_display_type"] = 0.into();
+        s.card = Some(card(json!({})));
+        assert_eq!(activity(&s, true), plain);
     }
 
     #[test]
