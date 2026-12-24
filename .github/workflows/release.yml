@@ -194,5 +194,18 @@ jobs:
             '($a[0].assets | map({key: (.apiUrl | split("/") | last), value: .url}) | from_entries) as $m
             | .platforms |= map_values(.url |= (if startswith("https://api.github.com/") then ($m[split("/") | last] // error("missing asset")) else . end))' \
             "$RUNNER_TEMP/latest.json" > "$RUNNER_TEMP/updater/latest.json"
+          jq -r '.assets[].name | select(test("(aarch64\\.AppImage|arm64\\.deb|aarch64\\.rpm)\\.sig$"))' "$RUNNER_TEMP/assets.json" | while read -r SIG; do
+            case "$SIG" in
+              *.AppImage.sig) KEYS='["linux-aarch64","linux-aarch64-appimage"]' ;;
+              *.deb.sig) KEYS='["linux-aarch64-deb"]' ;;
+              *) KEYS='["linux-aarch64-rpm"]' ;;
+            esac
+            gh release download "$V" --pattern "$SIG" --dir "$RUNNER_TEMP/sig" --clobber
+            jq --rawfile sig "$RUNNER_TEMP/sig/$SIG" --arg name "${SIG%.sig}" --argjson keys "$KEYS" --slurpfile a "$RUNNER_TEMP/assets.json" \
+              '($a[0].assets[] | select(.name == $name) | .url) as $url
+              | reduce $keys[] as $k (.; .platforms[$k] = {signature: ($sig | rtrimstr("\n")), url: $url})' \
+              "$RUNNER_TEMP/updater/latest.json" > "$RUNNER_TEMP/merged.json"
+            mv "$RUNNER_TEMP/merged.json" "$RUNNER_TEMP/updater/latest.json"
+          done
           gh release upload "$V" "$RUNNER_TEMP/updater/latest.json" --clobber
           gh release edit "$V" --latest
