@@ -12,6 +12,7 @@ use std::{
 
 const CLIENT_ID: &str = "1534975256723456110";
 const SITE: &str = "https://monochrome.st";
+const LOGO: &str = "https://monochrome.st/assets/512.png";
 const IDLE_POLL: Duration = Duration::from_secs(5);
 const RECONNECT: Duration = Duration::from_secs(5);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -237,7 +238,7 @@ fn customise(a: &mut Value, card: &Card) {
         ("", "state_url", link(&card.state_url)),
         ("/assets", "large_text", text(&card.large_text)),
         ("/assets", "large_url", link(&card.large_url)),
-        ("/assets", "small_image", card.badge.then(|| "monochrome".into())),
+        ("/assets", "small_image", card.badge.then(|| LOGO.into())),
         ("/assets", "small_text", card.badge.then(|| "Monochrome".into())),
         ("/assets", "small_url", link(&card.badge_url).filter(|_| card.badge)),
     ];
@@ -272,7 +273,7 @@ fn activity(s: &Song, rich: bool) -> Value {
     let image = if rich && s.artwork.starts_with("https://") && s.artwork.len() <= MAX_IMAGE {
         s.artwork.as_str()
     } else {
-        "monochrome"
+        LOGO
     };
     let url = s.url.as_deref().filter(|u| rich && linkable(u)).unwrap_or(SITE);
     let mut a = json!({
@@ -282,7 +283,7 @@ fn activity(s: &Song, rich: bool) -> Value {
         "assets": {
             "large_image": image,
             "large_text": clip(s.album.as_deref().filter(|a| !a.trim().is_empty()).unwrap_or("Monochrome"), 2),
-            "small_image": "monochrome",
+            "small_image": LOGO,
             "small_text": "Monochrome",
         },
         "buttons": [{ "label": "Listen on Monochrome", "url": url }],
@@ -525,7 +526,7 @@ mod tests {
         write(&mut server, OP_FRAME, json!({ "nonce": first["nonce"], "evt": "ERROR", "data": { "message": "bad" } }));
         assert_eq!(read(&mut server).unwrap(), (OP_PONG, json!({ "x": 1 })));
         let (_, second) = read(&mut server).unwrap();
-        assert_eq!(second["args"]["activity"]["assets"]["large_image"], "monochrome");
+        assert_eq!(second["args"]["activity"]["assets"]["large_image"], LOGO);
     }
 
     #[test]
