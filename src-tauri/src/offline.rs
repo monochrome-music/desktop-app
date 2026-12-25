@@ -38,6 +38,10 @@ pub fn resolve(path: &str) -> Option<PathBuf> {
     (p.parent() == Some(base.as_path())).then_some(p)
 }
 
+pub fn named(name: &str) -> Option<PathBuf> {
+    resolve(&DIR.get()?.join(safe(name).ok()?).to_string_lossy())
+}
+
 fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     let name = path.file_name().and_then(|n| n.to_str()).ok_or("bad path")?;
     let tmp = path.with_file_name(format!(".{name}.part"));

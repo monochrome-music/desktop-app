@@ -1,6 +1,7 @@
 mod audio;
 mod discord;
 mod log;
+mod media;
 mod offline;
 mod updates;
 mod window;
@@ -123,6 +124,9 @@ pub fn run() {
             audio::audio_peaks_bytes,
             audio::media_metadata,
             audio::media_playback,
+            media::media_base,
+            media::media_hold,
+            media::media_drop,
             offline::offline_dir,
             offline::offline_save,
             offline::offline_delete,
