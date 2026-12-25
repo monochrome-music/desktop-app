@@ -30,8 +30,54 @@ pub async fn install<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
     })
     .await
     .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
+    let bytes = {
+        let rpm = tauri::utils::platform::bundle_type() == Some(tauri::utils::config::BundleType::Rpm);
+        if rpm {
+            let result = tauri::async_runtime::spawn_blocking(move || install_rpm(&bytes).map(|done| (done, bytes)))
+                .await
+                .map_err(|e| e.to_string())?;
+            let (done, bytes) = result?;
+            if done {
+                app.restart();
+            }
+            bytes
+        } else {
+            bytes
+        }
+    };
     update.install(bytes).map_err(|e| e.to_string())?;
     app.restart();
+}
+
+#[cfg(target_os = "linux")]
+fn install_rpm(bytes: &[u8]) -> Result<bool, String> {
+    use std::{io::Write, os::unix::fs::DirBuilderExt, process::Command};
+
+    if !bytes.starts_with(&[0xed, 0xab, 0xee, 0xdb]) {
+        return Err("the update is not an rpm package".into());
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("monochrome-update-{}-{stamp}", std::process::id()));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("package.rpm");
+    let status = std::fs::File::create_new(&path)
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(|e| e.to_string())
+        .map(|_| Command::new("pkexec").args(["rpm", "-U", "--nosignature"]).arg(&path).status());
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir(&dir);
+    match status? {
+        Ok(status) if status.success() => Ok(true),
+        Ok(status) => match status.code() {
+            Some(126) => Err("the update was not authorised".into()),
+            Some(127) => Ok(false),
+            _ => Err(format!("rpm could not install the update ({status})")),
+        },
+        Err(_) => Ok(false),
+    }
 }
 
 #[tauri::command]
