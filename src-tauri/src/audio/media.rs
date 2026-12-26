@@ -1,9 +1,10 @@
 use crossbeam_channel::Sender;
-use serde_json::{json, Value};
+use serde_json::Value;
 
-#[cfg(desktop)]
+#[cfg(windows)]
 mod imp {
     use super::*;
+    use serde_json::json;
     use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection};
     use std::cell::RefCell;
     use std::time::Duration;
@@ -13,13 +14,7 @@ mod imp {
     }
 
     pub fn init(window: &tauri::WebviewWindow, events: Sender<Value>) {
-        #[cfg(target_os = "windows")]
         let hwnd = window.hwnd().ok().map(|h| h.0 as *mut std::ffi::c_void);
-        #[cfg(not(target_os = "windows"))]
-        let hwnd = {
-            let _ = window;
-            None
-        };
         let config = PlatformConfig { dbus_name: "monochrome_desktop", display_name: "Monochrome", hwnd };
         let mut controls = match MediaControls::new(config) {
             Ok(c) => c,
@@ -92,7 +87,7 @@ mod imp {
     }
 }
 
-#[cfg(not(desktop))]
+#[cfg(not(windows))]
 mod imp {
     use super::*;
     pub fn init(_window: &tauri::WebviewWindow, _events: Sender<Value>) {}
