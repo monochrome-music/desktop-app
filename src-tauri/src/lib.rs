@@ -146,7 +146,7 @@ pub fn run() {
             #[cfg(not(debug_assertions))]
             tauri::async_runtime::spawn(async move {
                 if updates::auto_enabled(&updater_handle) {
-                    let _ = updates::install(&updater_handle).await;
+                    let _ = updates::install(&updater_handle, true).await;
                 }
             });
 

@@ -17,7 +17,7 @@ pub fn auto_enabled<R: Runtime>(app: &AppHandle<R>) -> bool {
     flag_path(app).map_or(true, |path| !path.exists())
 }
 
-pub async fn install<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
+pub async fn install<R: Runtime>(app: &AppHandle<R>, automatic: bool) -> Result<bool, String> {
     let updater = app.updater().map_err(|e| e.to_string())?;
     let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
         return Ok(false);
@@ -30,6 +30,9 @@ pub async fn install<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
     })
     .await
     .map_err(|e| e.to_string())?;
+    if automatic && !auto_enabled(app) {
+        return Ok(false);
+    }
     #[cfg(target_os = "linux")]
     let bytes = {
         let rpm = tauri::utils::platform::bundle_type() == Some(tauri::utils::config::BundleType::Rpm);
@@ -109,5 +112,5 @@ pub async fn update_check(app: AppHandle) -> Result<Option<String>, String> {
 
 #[tauri::command]
 pub async fn update_install(app: AppHandle) -> Result<bool, String> {
-    install(&app).await
+    install(&app, false).await
 }
